@@ -1,3 +1,5 @@
+from decimal import Decimal
+from backend.dispatch import Estimate
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -26,10 +28,12 @@ class Candidate:
     latest_queue_time: int
     reserved: Counter[str]
     meters: int
+    score: float
+    mode: str
 
 
-def match_request(store: Store, job: RequestJob, road_distance: Callable[[list[RoutePoint]], int]) -> None:
-    distances: dict[tuple[str, str], int | None] = {}
+def match_request(store: Store, job: RequestJob, road_distance: Callable[[list[RoutePoint]], int | Estimate]) -> None:
+    distances: dict[tuple[str, str], Estimate | None] = {}
     for _ in range(3):
         request = store.get(job.shelterKey, job.request_key)
         if (
@@ -61,23 +65,25 @@ def match_request(store: Store, job: RequestJob, road_distance: Callable[[list[R
                         "source": facility["storeName"], "pickupAddress": facility["location"], "shelter": shelter,
                     })
                     try:
-                        distances[route_key] = road_distance(points)
+                        result = road_distance(points)
+                        distances[route_key] = (result if isinstance(result, Estimate)
+                                                else Estimate(result, result / 1000, "aws_distance"))
                     except NoRoadRoute:
                         distances[route_key] = None
-                meters = distances[route_key]
-                if meters is not None:
+                estimate = distances[route_key]
+                if estimate is not None:
                     latest = int(queue[-1]["created"]) if queue else 0
-                    candidates.append(Candidate(facility, revision, latest, reserved, meters))
+                    candidates.append(Candidate(facility, revision, latest, reserved, estimate.meters, estimate.score, estimate.mode))
         except MatchingConflict:
             continue
 
         if candidates:
-            nearest = min(candidates, key=lambda item: (item.meters, item.facility["collectionId"]))
+            selected = min(candidates, key=lambda item: (item.score, item.meters, item.facility["collectionId"]))
             volunteer = choose_volunteer(store, request["pk"])
             if volunteer is None:
                 if record_unmatched(store, request, "no_volunteer"):
                     return
-            elif assign_request(store, request, nearest, volunteer):
+            elif assign_request(store, request, selected, volunteer):
                 return
         elif record_unmatched(store, request, "no_road_route" if has_stock else "insufficient_stock"):
             return
@@ -107,6 +113,8 @@ def assign_request(store: Store, request: DynamoItem, candidate: Candidate, volu
     )
     queued["road_distance_meters"] = candidate.meters
     delivery = new_volunteer_delivery(request, volunteer, facility, request["shelter"], candidate.meters)
+    delivery["route_score"] = Decimal(str(candidate.score))
+    delivery["route_mode"] = candidate.mode
     values = {
         ":pending": "pending", ":queued": "queued", ":assigned": "assigned",
         ":collection": collection_id, ":name": facility["storeName"],

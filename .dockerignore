@@ -7,3 +7,6 @@ backend/.env*
 backend/tests/
 **/__pycache__/
 **/*.pyc
+
+!data/
+!data/**

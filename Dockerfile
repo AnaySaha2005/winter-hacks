@@ -11,3 +11,4 @@ COPY database database
 USER 10001
 EXPOSE 3001
 CMD ["python", "-m", "uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "3001"]
+COPY data data
