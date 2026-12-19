@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kolkata | Delivery planner</title>
+<link rel="stylesheet" href="/leaflet/leaflet.css">
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui;color:#16372f;background:#f7f7f2}main{display:grid;grid-template-columns:min(390px,100%) 1fr}aside{padding:26px;max-height:100vh;overflow:auto}h1{font-size:26px;margin:6px 0 18px}#map{height:100vh;background:#e3ece7}label,small{display:block;font-size:13px;font-weight:600}input,button{width:100%;padding:12px;border:1px solid #bdcbc6;border-radius:8px;margin:5px 0 14px;font:inherit;color:inherit}button{cursor:pointer;background:#09594a;color:white;font-weight:600;margin:4px 0}button+button{background:transparent;color:#09594a}p{font-size:14px}pre{white-space:pre-wrap;font:14px/1.6 system-ui;border-top:1px solid #cad8cf;padding-top:14px}input:focus{outline:2px solid #12856c} @media(max-width:720px){main{display:flex;flex-direction:column-reverse}#map{height:42vh}aside{max-height:none;padding:16px}}
+</style>
+<main><aside><small>KOLKATA &nbsp; / &nbsp; 20 KM</small><h1>Delivery planner</h1>
+<p>Select a field and tap the map, or enter a numbered address or latitude, longitude.</p>
+<form><label>Pickup<input id="a" required value="22.5726,88.3639"></label>
+<label>Destination<input id="b" required value="22.5003,88.3719"></label>
+<label>Air penalty · <span id="w">1</span> (0 = shortest)<input id="weight" type="range" min="0" max="3" value="1" step=".1"></label>
+<button>Find route</button><button type="button" id="swap">Reverse trip</button><button type="button" id="next">Change simulated air readings</button><button type="button" id="save" hidden>Download checkpoints CSV</button></form>
+<pre role="status" id="out">Select Find route to begin.</pre><small>Roads and addresses © OpenStreetMap contributors. Check entrances and local restrictions before dispatch.</small></aside><div id="map"></div></main>
+<script src="/leaflet/leaflet.js"></script>
+<script>
+const el=id=>document.getElementById(id), a=el('a'),b=el('b'),weight=el('weight'),out=el('out')
+let field=a,map,layer,version=0
+function clearPlan(){el('save').hidden=true;version++;layer?.clearLayers();out.textContent='Find route to update.'}
+for(const f of [a,b]){f.onfocus=()=>field=f;f.oninput=clearPlan}
+weight.oninput=()=>{el('w').textContent=weight.value;clearPlan()}
+el('swap').onclick=()=>{[a.value,b.value]=[b.value,a.value];clearPlan()}
+async function post(path,body){
+ const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+ const p=await r.json();if(!r.ok)throw Error(p.detail||'Request failed');return p
+}
+async function run(change){
+ clearPlan();const token=version;out.textContent='Finding roads…'
+ try{
+ if(change)await post('/update',{})
+ const p=await post('/path',{source:a.value,destination:b.value,weight:+weight.value})
+ if(token!==version)return
+ const km=m=>(m/1000).toFixed(2)+' km'
+ out.textContent=[p.mode.replaceAll('_',' '),'Selected  '+km(p.distance_m)+'  ·  score '+p.score,'Shortest  '+km(p.shortest.distance_m),'Mean estimate  '+(p.mean_air??'—')+'  ·  shortest '+(p.shortest.mean_air??'—'),'Green = selected · dashed = shortest','Detour '+p.detour_m+' m · score saved '+p.score_saved,'Pin to road  '+p.origin.gap_m+' m / '+p.target.gap_m+' m','','Checkpoints · estimated value',...p.checkpoints.map(c=>km(c.at_m)+'    '+(c.air??'—')+'    '+c.coordinates.slice().reverse().map(n=>n.toFixed(5)).join(', '))].join('\n')
+ el('save').hidden=false
+ el('save').onclick=()=>{
+  const rows=['at_m,latitude,longitude,estimate,mode,nearest_station_m',...p.checkpoints.map(c=>[c.at_m,c.coordinates[1],c.coordinates[0],c.air,p.mode,c.nearest_station_m].join(','))]
+  const link=document.createElement('a')
+  link.href=URL.createObjectURL(new Blob([rows.join('\r\n')],{type:'text/csv'}))
+  link.download='trip-checkpoints.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+ }
+ if(!map)return
+ const shortest=L.polyline(p.shortest.line.map(([x,y])=>[y,x]),{color:'#b65317',weight:5,dashArray:'7 6'}).addTo(layer)
+ const line=L.polyline(p.route.lines[0].map(([x,y])=>[y,x]),{color:'#006853',weight:5}).addTo(layer)
+ for(const c of p.checkpoints)L.circleMarker([...c.coordinates].reverse(),{radius:5,color:'#16372f',fillColor:'white',fillOpacity:1}).bindTooltip(km(c.at_m)).addTo(layer)
+ for(const [i,s] of [p.origin,p.target].entries()) L.marker(s.pin_latlon).bindTooltip(i?'Destination':'Pickup').addTo(layer)
+ map.fitBounds(line.getBounds().extend(shortest.getBounds()).extend(p.origin.pin_latlon).extend(p.target.pin_latlon),{padding:[25,25]})
+ }catch(e){if(token===version)out.textContent=e.message}
+}
+document.querySelector('form').onsubmit=e=>{e.preventDefault();run(false)}
+el('next').onclick=()=>run(true)
+if(window.L){
+ map=L.map('map').setView([22.5726,88.3639],12)
+ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'}).addTo(map)
+ L.circle([22.5726,88.3639],{radius:20000,fill:false,color:'#086853',weight:1}).addTo(map)
+ layer=L.layerGroup().addTo(map)
+ map.on('click',({latlng:p})=>{clearPlan();field.value=p.lat.toFixed(7)+','+p.lng.toFixed(7);L.marker(p).addTo(layer);field=field===a?b:a})
+}else el('map').textContent='Map unavailable. Coordinate entry and routing still work.'
+</script></html>
