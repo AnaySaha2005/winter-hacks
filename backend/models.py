@@ -1,9 +1,8 @@
-from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, field_validator, model_validator
 
-Role = Literal["volunteer", "shelter-coordinator"]
+Role = Literal["volunteer", "shelter-coordinator", "collection-coordinator"]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Address = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)]
 Phone = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
@@ -21,13 +20,37 @@ class Input(BaseModel):
 
 class SignIn(Input):
     email: EmailStr
-    password: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+    password: str
+
+    @field_validator("password")
+    @classmethod
+    def require_password(cls, password: str) -> str:
+        if not password:
+            raise ValueError("Enter a password.")
+        return password
+
+
+class CollectionStoreDetails(Input):
+    storeName: Name
+    coordinatorName: Name
+    location: Address
+
+
+class CollectionProfile(CollectionStoreDetails):
+    phone: Phone
+    description: Description = ""
 
 
 class SignUp(SignIn):
-    password: Annotated[str, StringConstraints(min_length=12, max_length=256)]
     role: Role
     phone: Phone
+    collectionStore: CollectionStoreDetails | None = None
+
+    @model_validator(mode="after")
+    def require_collection_store(self):
+        if (self.role == "collection-coordinator") != (self.collectionStore is not None):
+            raise ValueError("Collection coordinators must provide one collection store.")
+        return self
 
 
 class VolunteerProfile(Input):
@@ -48,7 +71,13 @@ class RequestItem(Input):
     quantity: Annotated[int, Field(strict=True, ge=1, le=9_007_199_254_740_991)]
 
 
+class InventoryItem(Input):
+    supply: Supply
+    quantity: Annotated[int, Field(strict=True, ge=0, le=9_007_199_254_740_991)]
+
+
 class AddRequest(Input):
+    collectionId: Identifier | None = None
     items: Annotated[list[RequestItem], Field(min_length=1, max_length=10)]
 
     @model_validator(mode="after")
@@ -56,14 +85,6 @@ class AddRequest(Input):
         if len({item.supply for item in self.items}) != len(self.items):
             raise ValueError("Each supply can appear only once.")
         return self
-
-
-class AssignDelivery(Input):
-    requestId: Identifier
-    volunteerEmail: EmailStr
-    source: Name
-    pickupAddress: Address
-    distance: Annotated[Decimal, Field(ge=0, le=50000, max_digits=7, decimal_places=2, allow_inf_nan=False)]
 
 
 class CompleteDelivery(Input):

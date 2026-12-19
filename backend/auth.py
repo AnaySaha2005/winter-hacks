@@ -1,13 +1,15 @@
 from hashlib import sha256
 from secrets import token_urlsafe
 from time import time
+from urllib.parse import urlsplit
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pwdlib import PasswordHash
 
-from backend.config import Settings, get_settings
+from backend.config import LOCAL_HOSTS, Settings, get_settings
 from backend.models import SignIn, SignUp
+from database.collections import collection_item, new_item
 from database.store import DynamoItem, Store, account_key, get_store
 
 router = APIRouter(prefix="/backend", tags=["accounts"])
@@ -31,13 +33,28 @@ def account_summary(account: DynamoItem) -> DynamoItem:
     return {"email": account["email"], "role": account["role"]}
 
 
+def demo_allowed(request: Request, settings: Settings) -> bool:
+    if settings.local_demo_allowed:
+        return True
+    return (
+        settings.cloud_demo_enabled
+        and settings.dynamodb_endpoint is None
+        and request.client is not None
+        and request.client.host in LOCAL_HOSTS
+        and request.url.hostname in LOCAL_HOSTS
+        and all(
+            urlsplit(origin).scheme == "http" and urlsplit(origin).hostname in LOCAL_HOSTS
+            for origin in settings.origins
+        )
+    )
+
 def get_account(request: Request, store: StoreDependency, settings: SettingsDependency) -> DynamoItem:
     token = request.cookies.get(cookie_name(settings))
     if token and len(token) <= 128:
         session = store.get("SESSION#" + digest(token), "SESSION")
         if session and session["expiresAt"] > int(time()):
             account = store.get(account_key(session["email"]), "PROFILE")
-            if account:
+            if account and (demo_allowed(request, settings) or not account.get("demo_account")):
                 return account
     raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Sign in to continue.")
 
@@ -74,7 +91,16 @@ def sign_up(payload: SignUp, request: Request, response: Response, store: StoreD
         "password_hash": passwords.hash(payload.password), "role": payload.role,
         "phone_number": payload.phone, "description": "",
     }
-    if not store.create(account):
+    if payload.collectionStore is not None:
+        collection = collection_item(email, payload.collectionStore.model_dump())
+        account["collection_id"] = collection["collection_id"]
+        created = store.transaction(
+            new_item(store.table, "pk", account),
+            new_item(store.collections_table, "collection_id", collection),
+        )
+    else:
+        created = store.create(account)
+    if not created:
         raise HTTPException(status.HTTP_409_CONFLICT, "An account already exists for this email.")
     new_session(request, response, account, store, settings)
     return account_summary(account)
@@ -86,6 +112,8 @@ def sign_in(payload: SignIn, request: Request, response: Response, store: StoreD
     rate_limit(store, "signin-ip", request.client.host if request.client else "unknown", 100)
     rate_limit(store, "signin-email", email, 20)
     account = store.get(account_key(email), "PROFILE")
+    if account and account.get("demo_account") and not demo_allowed(request, settings):
+        account = None
     valid = passwords.verify(payload.password, account["password_hash"] if account else dummy_hash)
     if not account or not valid:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Email or password is incorrect.")

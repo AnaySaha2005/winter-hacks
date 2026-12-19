@@ -10,20 +10,22 @@ myapp helps a shelter request winter supplies and lets a volunteer see where to 
 | Sign in and Sign up | Email and password signup and sign-in. Signup also collects the role and phone number. | [App.tsx](src/App.tsx) |
 | Volunteer dashboard | Current, upcoming, and completed deliveries. Every delivery opens its details and map. The current delivery can be completed from the dashboard or its detail page. Completing from the detail page returns to the dashboard. | [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx) |
 | Delivery request | Pickup details, the destination shelter, the intermediate points supplied with the route, and the route on an Amazon Location map. | [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx), [AwsRouteMap.tsx](src/AwsRouteMap.tsx) |
-| Shelter Coordinator dashboard | Select winter supplies and quantities, review ongoing and saved requests, assign a delivery to a volunteer, or remove an unassigned or completed request. | [CoordinatorDashboard.tsx](src/CoordinatorDashboard.tsx) |
-| Profile | Volunteers edit personal details. Coordinators edit their shelter's **name**, **location**, contact phone, and description. A shelter is a facility with its own record. | [ProfileForm.tsx](src/ProfileForm.tsx) |
+| Shelter Coordinator dashboard | Request supplies from a collection store, view delivery status, confirm receipt, and manage saved requests. | [CoordinatorDashboard.tsx](src/CoordinatorDashboard.tsx) |
+| Collection Coordinator dashboard | View store inventory and the ongoing and upcoming deliveries with driving distances. | [CollectionDashboard.tsx](src/CollectionDashboard.tsx), [CollectionDeliveries.tsx](src/CollectionDeliveries.tsx) |
+| Profile | Volunteers edit personal details. Coordinators edit their shelter's **name**, **location**, contact phone, and description. Collection coordinators edit their store name, location, and coordinator name. The collection ID stays fixed. | [ProfileForm.tsx](src/ProfileForm.tsx) |
 
 ## Run locally
 
 Follow the [repository setup](../README.md#run-locally-on-windows) to start DynamoDB and FastAPI. From `frontend`, run `npm install` and `npm start`, then open `http://localhost:5173`.
 
-Vite forwards `/backend/*` to `http://127.0.0.1:3001` during development. Set `MYAPP_BACKEND_URL` in `frontend/.env.local` to use a different HTTPS origin or local HTTP origin. For a hosted frontend with an existing same-origin proxy, set `VITE_BACKEND_ENABLED=true` before building. There are no demo accounts or local dashboard fixtures.
+Vite forwards `/backend/*` to `http://127.0.0.1:3001` during development. Set `MYAPP_BACKEND_URL` in `frontend/.env.local` to use a different HTTPS origin or local HTTP origin. For a hosted frontend with an existing same-origin proxy, set `VITE_BACKEND_ENABLED=true` before building. Local demo accounts are seeded by DynamoDB setup and use the same sign-in API as regular accounts.
 
 ## How frontend data flows when a backend is connected
 
 - **Volunteer requests** are always fetched from the backend. [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx) calls `useServerData`, whose [useEffect](src/api.ts) fetches on mount and again 30 seconds after each response while the page stays open.
 - **Routes** load from `GET /backend/request_route?id=...`. The response is an ordered array containing the pickup, intermediate points, and destination. [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx) uses the first and last elements as the endpoints and the middle elements as waypoints. [amazonLocation.ts](src/amazonLocation.ts) resolves addresses and asks AWS to calculate the driving geometry. [AwsRouteMap.tsx](src/AwsRouteMap.tsx) displays the result. The route is read-only in the frontend. The backend currently returns only the pickup and destination. Its intermediate-point function is ready for future routing logic.
-- **Ongoing shelter requests** are fetched separately on mount and refreshed on the same 30-second schedule. Adding or deleting a request triggers an immediate refresh. Ongoing counts are requested quantities. The list includes open and assigned requests and excludes completed ones.
+- **Ongoing shelter requests** are fetched separately on mount and refreshed on the same 30-second schedule. Adding, deleting, or completing a request triggers an immediate refresh. Ongoing counts are requested quantities. The list includes open and assigned requests and excludes completed ones.
+- **Collection deliveries** refresh every 30 seconds. The oldest request at the selected store is ongoing. Amazon Location calculates the driving distance from the store address to the shelter address saved with the request. When the receiving shelter confirms receipt, the backend removes the delivery from the store queue and advances the next request.
 - **Profile details** belong in the backend database, keyed to the signed-in account. Volunteer profiles contain the person's name, phone, and description. Shelter profiles contain the facility name, location, phone, and description. The frontend saves profile edits through the relevant PUT endpoint and uses the profile returned by the backend.
 
 ## Signed-in profile cache
@@ -37,7 +39,7 @@ The browser sends JSON for writes with a body. Sign-in sets an HTTP-only session
 
 | Method and endpoint | Access | Frontend sends | Backend returns on success | Frontend caller |
 | --- | --- | --- | --- | --- |
-| `POST /backend/signup` | Public | `{ email: string, password: string, role: Role, phone: string }` | HTTP 201, `Session` and the session cookie | [App.tsx](src/App.tsx) |
+| `POST /backend/signup` | Public | `{ email: string, password: string, role: Role, phone: string, collectionStore?: { storeName, coordinatorName, location } }` | HTTP 201, `Session` and the session cookie | [App.tsx](src/App.tsx) |
 | `POST /backend/signin` | Public | `{ email: string, password: string }` | `Session` and sets the session cookie | [App.tsx](src/App.tsx) |
 | `GET /backend/session` | Signed in | Session cookie | `Session` | [App.tsx](src/App.tsx) |
 | `POST /backend/logout` | Session if present | No body | `{ ok: true }` and clears the session cookie | [App.tsx](src/App.tsx) |
@@ -45,18 +47,25 @@ The browser sends JSON for writes with a body. Sign-in sets an HTTP-only session
 | `PUT /backend/profile` | Volunteer | `VolunteerProfile` | Saved `VolunteerProfile` | [ProfileForm.tsx](src/ProfileForm.tsx), [profileCache.ts](src/profileCache.ts) |
 | `GET /backend/shelter_profile` | Coordinator | No body | `ShelterProfile` | [App.tsx](src/App.tsx), [profileCache.ts](src/profileCache.ts) |
 | `PUT /backend/shelter_profile` | Coordinator | `ShelterProfile`, with nonempty name and location | Saved `ShelterProfile` | [ProfileForm.tsx](src/ProfileForm.tsx), [profileCache.ts](src/profileCache.ts) |
+| `GET /backend/collection_store` | Collection Coordinator | No body | `CollectionProfile` | [profileCache.ts](src/profileCache.ts) |
+| `PUT /backend/collection_store` | Collection Coordinator | `CollectionProfile` fields except `collectionId` | Saved `CollectionProfile` | [ProfileForm.tsx](src/ProfileForm.tsx) |
+| `GET /backend/collection_stores` | Shelter Coordinator | No body | `{ collectionId: string, storeName: string, location: string }[]` | [CoordinatorDashboard.tsx](src/CoordinatorDashboard.tsx) |
+| `GET /backend/collection_deliveries` | Owning Collection Coordinator | No body | `{ collectionId: string, origin: Facility, current: CollectionDelivery \| null, upcoming: CollectionDelivery[] }` | [CollectionDeliveries.tsx](src/CollectionDeliveries.tsx) |
+| `GET /backend/inventory` | Collection Coordinator | No body | `{ collectionId: string, items: InventoryItem[] }` | [CollectionDashboard.tsx](src/CollectionDashboard.tsx) |
+| `PUT /backend/inventory` | Collection Coordinator | `InventoryItem`, with a nonnegative whole quantity | Saved `InventoryItem` | [CollectionDashboard.tsx](src/CollectionDashboard.tsx) |
+| `DELETE /backend/inventory?supply=Blankets` | Collection Coordinator | Supply name query parameter | `{ ok: true }` | [CollectionDashboard.tsx](src/CollectionDashboard.tsx) |
 | `GET /backend/volunteer_requests` | Volunteer | No body | `{ current: CurrentDelivery \| null, upcoming: Delivery[], completed: Delivery[] }` | [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx) |
 | `POST /backend/complete_delivery` | Volunteer assigned to the delivery | `{ id: string }` for the current delivery | Updated delivery lists. The first upcoming delivery becomes current, or current is null if the queue is empty. | [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx) |
 | `GET /backend/volunteer_request?id=<delivery-id>` | Volunteer | `id` query string | `CurrentDelivery & { status: "current" \| "upcoming" \| "completed" }` | [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx) |
 | `GET /backend/request_route?id=<delivery-id>` | Volunteer | `id` query string | Ordered `RoutePoint[]` from pickup to shelter | [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx) |
 | `GET /backend/saved_requests` | Coordinator | No body | `SupplyRequest[]` belonging to this account | [CoordinatorDashboard.tsx](src/CoordinatorDashboard.tsx) |
-| `GET /backend/ongoing_requests` | Coordinator | No body | `{ shelter: { shelterName: string, location: string } \| null, requests: { id: string, itemCount: string }[] }` | [CoordinatorDashboard.tsx](src/CoordinatorDashboard.tsx) |
-| `POST /backend/add_request` | Coordinator | `{ items: RequestItem[] }` with positive whole quantities | HTTP 201, created `SupplyRequest` | [CoordinatorDashboard.tsx](src/CoordinatorDashboard.tsx) |
-| `POST /backend/assign_delivery` | Coordinator | `{ requestId, volunteerEmail, source, pickupAddress, distance }` where distance is in kilometers | HTTP 201, created delivery | [CoordinatorDashboard.tsx](src/CoordinatorDashboard.tsx) |
+| `GET /backend/ongoing_requests` | Coordinator | No body | `{ shelter: { shelterName: string, location: string } \| null, requests: { id: string, itemCount: string, deliveryStatus: "ongoing" \| "upcoming" \| null }[] }` | [CoordinatorDashboard.tsx](src/CoordinatorDashboard.tsx) |
+| `POST /backend/add_request` | Coordinator | `{ collectionId: string, items: RequestItem[] }` with positive whole quantities | HTTP 201, created `SupplyRequest` | [CoordinatorDashboard.tsx](src/CoordinatorDashboard.tsx) |
+| `POST /backend/complete_shelter_delivery` | Owning Shelter Coordinator | `{ id: string }` for the ongoing delivery | Completed `SupplyRequest` | [CoordinatorDashboard.tsx](src/CoordinatorDashboard.tsx) |
 | `DELETE /backend/remove_request?id=<request-id>` | Owning coordinator | Request ID query parameter | `{ ok: true }` | [CoordinatorDashboard.tsx](src/CoordinatorDashboard.tsx) |
 
 ```ts
-type Role = 'volunteer' | 'shelter-coordinator'
+type Role = 'volunteer' | 'shelter-coordinator' | 'collection-coordinator'
 type Session = { email: string; role: Role }
 type VolunteerProfile = { name: string; phone: string; description: string }
 type ShelterProfile = { shelterName: string; location: string; phone: string; description: string }
@@ -69,6 +78,10 @@ type Delivery = {
 }
 type CurrentDelivery = Delivery & { pickupAddress: string; items: RequestItem[] }
 type RoutePoint = { position: string; label: string } // An address, place name, or latitude and longitude
+type Facility = { name: string; location: string }
+type CollectionDelivery = { id: string; shelter: Facility; items: RequestItem[] }
+type CollectionProfile = { collectionId: string; storeName: string; coordinatorName: string; location: string; phone: string; description: string }
+type InventoryItem = { supply: string; quantity: number }
 type RequestItem = { supply: string; quantity: number }
 type SupplyRequest = { id: string; items: RequestItem[]; status: 'open' | 'assigned' | 'completed' }
 ```

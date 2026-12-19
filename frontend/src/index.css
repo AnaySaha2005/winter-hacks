@@ -420,7 +420,7 @@ textarea { resize: vertical; }
 
 
 .supply-request-status { margin: .55rem 0 0; font-size: .9rem; }
-.assignment-form { margin-top: .65rem; }
-.assignment-form summary { color: var(--blue); cursor: pointer; font-weight: 650; }
-.assignment-form form { margin-top: .8rem; }
-.assignment-form p { margin: 0; }
+
+.collection-id { overflow-wrap: anywhere; }
+.inventory-table { margin-top: 1rem; }
+.inventory-table td:nth-child(2) { font-variant-numeric: tabular-nums; }

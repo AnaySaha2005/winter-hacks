@@ -15,6 +15,11 @@ class Settings:
     table: str
     dynamodb_endpoint: str | None
     origins: tuple[str, ...]
+    cloud_demo_enabled: bool = False
+
+    @property
+    def local_demo_allowed(self) -> bool:
+        return self.dynamodb_endpoint is not None and all(urlsplit(origin).hostname in LOCAL_HOSTS for origin in self.origins)
 
     @property
     def secure_cookie(self) -> bool:
@@ -47,4 +52,5 @@ def get_settings() -> Settings:
         table=os.getenv("DYNAMODB_TABLE", "winter-hacks"),
         dynamodb_endpoint=endpoint,
         origins=origins,
+        cloud_demo_enabled=os.getenv("ENABLE_LOCAL_CLOUD_DEMO", "false").strip().lower() == "true",
     )

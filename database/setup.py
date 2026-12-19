@@ -1,26 +1,26 @@
 import argparse
 
+from botocore.exceptions import BotoCoreError, ClientError
+
 from backend.config import get_settings
-from database.store import dynamodb_client
+from database.store import Store, dynamodb_client
 
 
-def create_table(client, table: str, enable_ttl: bool = True) -> None:
+def create_table(
+    client, table: str, enable_ttl: bool = True, local: bool = False,
+    keys: tuple[str, ...] = ("pk", "sk"),
+) -> None:
     try:
         client.create_table(
             TableName=table,
-            AttributeDefinitions=[
-                {"AttributeName": "pk", "AttributeType": "S"},
-                {"AttributeName": "sk", "AttributeType": "S"},
-            ],
-            KeySchema=[
-                {"AttributeName": "pk", "KeyType": "HASH"},
-                {"AttributeName": "sk", "KeyType": "RANGE"},
-            ],
+            AttributeDefinitions=[{"AttributeName": name, "AttributeType": "S"} for name in keys],
+            KeySchema=[{"AttributeName": name, "KeyType": kind} for name, kind in zip(keys, ("HASH", "RANGE"))],
             BillingMode="PAY_PER_REQUEST",
         )
     except client.exceptions.ResourceInUseException:
         pass
-    client.get_waiter("table_exists").wait(TableName=table)
+    waiter_options = {"WaiterConfig": {"Delay": 1, "MaxAttempts": 12}} if local else {}
+    client.get_waiter("table_exists").wait(TableName=table, **waiter_options)
 
     if enable_ttl:
         ttl = client.describe_time_to_live(TableName=table)["TimeToLiveDescription"]
@@ -32,12 +32,33 @@ def create_table(client, table: str, enable_ttl: bool = True) -> None:
             raise RuntimeError("The existing table uses a different TTL attribute.")
 
 
+def create_tables(store: Store, local: bool) -> None:
+    create_table(store.client, store.table, enable_ttl=not local, local=local)
+    create_table(store.client, store.collections_table, enable_ttl=False, local=local, keys=("collection_id",))
+    create_table(store.client, store.inventory_table, enable_ttl=False, local=local, keys=("collection_id", "supply"))
+
 if __name__ == "__main__":
     settings = get_settings()
-    parser = argparse.ArgumentParser(description="Create the myapp DynamoDB table.")
+    parser = argparse.ArgumentParser(description="Create the myapp DynamoDB tables.")
     parser.add_argument("--cloud", action="store_true", help="Explicitly allow provisioning an AWS table.")
+    parser.add_argument("--no-demo", action="store_true", help="Skip the three demo accounts when using DynamoDB Local.")
     args = parser.parse_args()
     if not settings.dynamodb_endpoint and not args.cloud:
         parser.error("Configure DynamoDB Local or explicitly pass --cloud to create an AWS table.")
-    create_table(dynamodb_client(settings), settings.table, enable_ttl=not settings.dynamodb_endpoint)
-    print(f"DynamoDB table ready: {settings.table}")
+    local = bool(settings.dynamodb_endpoint)
+    print(f"Connecting to {'DynamoDB Local' if local else 'AWS DynamoDB'} for table {settings.table}…", flush=True)
+    try:
+        store = Store(dynamodb_client(settings), settings.table)
+        create_tables(store, local)
+        if settings.local_demo_allowed and not args.no_demo:
+            from database.demo import seed_demo
+
+            if seed_demo(store):
+                print("Created three local demo accounts and sample store inventory.")
+    except RuntimeError as failure:
+        parser.exit(1, str(failure) + "\n")
+    except (BotoCoreError, ClientError) as failure:
+        if not local:
+            raise
+        parser.exit(1, f"DynamoDB Local setup failed ({type(failure).__name__}). Check port 8000 and the logs with docker compose -f database/compose.yaml logs dynamodb.\n")
+    print(f"DynamoDB tables ready: {store.table}, {store.collections_table}, {store.inventory_table}")

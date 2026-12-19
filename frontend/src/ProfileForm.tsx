@@ -1,6 +1,6 @@
 import { useState, type ChangeEvent, type FormEvent } from 'react'
 import type { Session } from './api'
-import { requestAccountProfile, type AccountProfile, type ShelterProfile, type VolunteerProfile } from './profileCache'
+import { requestAccountProfile, type AccountProfile, type CollectionProfile, type ShelterProfile, type VolunteerProfile } from './profileCache'
 
 type Field<T> = { key: Extract<keyof T, string>; label: string; max: number; required?: boolean; type?: 'tel' | 'textarea'; autoComplete?: string }
 
@@ -17,6 +17,14 @@ const shelterFields: Field<ShelterProfile>[] = [
   { key: 'description', label: 'Shelter description', type: 'textarea', max: 1000 },
 ]
 
+const collectionFields: Field<CollectionProfile>[] = [
+  { key: 'storeName', label: 'Collection store name', max: 100, required: true, autoComplete: 'organization' },
+  { key: 'coordinatorName', label: 'Coordinator name', max: 100, required: true, autoComplete: 'name' },
+  { key: 'location', label: 'Store location', max: 250, required: true, autoComplete: 'street-address' },
+  { key: 'phone', label: 'Phone number', type: 'tel', max: 40, autoComplete: 'tel' },
+  { key: 'description', label: 'Description', type: 'textarea', max: 1000 },
+]
+
 type ProfileFormProps = {
   session: Session
   details: AccountProfile | null
@@ -27,6 +35,15 @@ type ProfileFormProps = {
 
 export function ProfileForm({ details, ...props }: ProfileFormProps) {
   if (!details) return props.error ? <p role="alert">{props.error}</p> : <p role="status">Loading details…</p>
+
+  if ('collectionId' in details) {
+    return (
+      <>
+        <p>Collection ID <code className="collection-id">{details.collectionId}</code></p>
+        <DetailsForm {...props} details={details} fields={collectionFields} />
+      </>
+    )
+  }
 
   return 'shelterName' in details
     ? <DetailsForm {...props} details={details} fields={shelterFields} />
@@ -52,7 +69,8 @@ function DetailsForm<T extends AccountProfile>({ session, details, loading, erro
     if (busy || loading) return
     setBusy(true)
     try {
-      const saved = await requestAccountProfile(session, { method: 'PUT', body: JSON.stringify(values) })
+      const payload = Object.fromEntries(fields.map(({ key }) => [key, values[key]]))
+      const saved = await requestAccountProfile(session, { method: 'PUT', body: JSON.stringify(payload) })
       onSaved(saved)
       setDraft(null)
       setStatus('Details saved.')

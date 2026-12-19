@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import CoordinatorDashboard from './CoordinatorDashboard'
+import CollectionDashboard from './CollectionDashboard'
 import { ProfileForm } from './ProfileForm'
 import { accountSession, cacheVerifiedProfile, cacheVerifiedSession, clearAccountCache, requestAccountProfile, type AccountProfile } from './profileCache'
 import { api, ApiError, backendEnabled, profileTypes, sessionExpiredEvent, type ProfileType, type Session } from './api'
@@ -17,6 +18,7 @@ function Home({ role }: { role: ProfileType | null }) {
   const descriptions = {
     volunteer: 'View pending deliveries and open your current route.',
     'shelter-coordinator': 'Manage shelter supply requests and update your contact details.',
+    'collection-coordinator': 'Manage your collection store and keep inventory up to date.',
   }
 
   return (
@@ -63,6 +65,7 @@ function PageCard({ title, description, children }: {
 }
 
 function AccountPage({ signup, onSignIn }: { signup: boolean; onSignIn?: (session: Session) => void }) {
+  const [signupRole, setSignupRole] = useState('')
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -72,7 +75,12 @@ function AccountPage({ signup, onSignIn }: { signup: boolean; onSignIn?: (sessio
     const form = event.currentTarget
     const fields = new FormData(form)
     const credentials = { email: fields.get('email'), password: fields.get('password') }
-    const payload = signup ? { ...credentials, role: fields.get('role'), phone: fields.get('phone') } : credentials
+    const collectionStore = signupRole === 'collection-coordinator' ? {
+      storeName: fields.get('storeName'),
+      coordinatorName: fields.get('coordinatorName'),
+      location: fields.get('location'),
+    } : undefined
+    const payload = signup ? { ...credentials, role: signupRole, phone: fields.get('phone'), collectionStore } : credentials
     setBusy(true)
     setStatus('')
     try {
@@ -105,18 +113,26 @@ function AccountPage({ signup, onSignIn }: { signup: boolean; onSignIn?: (sessio
           <label>
             Password
             <input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'}
-              required minLength={signup ? 12 : 1} maxLength={256} disabled={busy} />
+              required disabled={busy} />
           </label>
           {signup && (
             <>
               <label>Phone number<input name="phone" type="tel" autoComplete="tel" required maxLength={40} disabled={busy} /></label>
               <label>Role
-                <select name="role" required disabled={busy} defaultValue="">
+                <select name="role" required disabled={busy} value={signupRole} onChange={(event) => setSignupRole(event.target.value)}>
                   <option value="" disabled>Select your role</option>
                   <option value="volunteer">Volunteer</option>
                   <option value="shelter-coordinator">Shelter Coordinator</option>
+                  <option value="collection-coordinator">Collection Coordinator</option>
                 </select>
               </label>
+              {signupRole === 'collection-coordinator' && (
+                <>
+                  <label>Collection store name<input name="storeName" autoComplete="organization" required maxLength={100} disabled={busy} /></label>
+                  <label>Coordinator name<input name="coordinatorName" autoComplete="name" required maxLength={100} disabled={busy} /></label>
+                  <label>Store location<input name="location" autoComplete="street-address" required maxLength={250} disabled={busy} /></label>
+                </>
+              )}
             </>
           )}
           <button className="button primary" type="submit" disabled={busy}>
@@ -273,7 +289,10 @@ export default function App() {
     '/': { title: 'myapp', content: <Home role={role} /> },
     '/dashboard': {
       title: 'Dashboard | myapp',
-      content: role === 'volunteer' ? <VolunteerDashboard /> : role === 'shelter-coordinator' ? <CoordinatorDashboard /> : (
+      content: role === 'volunteer' ? <VolunteerDashboard />
+        : role === 'shelter-coordinator' ? <CoordinatorDashboard />
+        : role === 'collection-coordinator' ? <CollectionDashboard collection={account?.profile && 'collectionId' in account.profile ? account.profile : null} />
+        : (
         <PageCard title="Dashboard" description={backendEnabled ? 'Sign in to open your dashboard.' : 'Dashboards will be available when a backend is connected.'}>
           <a className="button primary" href="/signin">Sign in</a>
         </PageCard>
@@ -282,7 +301,7 @@ export default function App() {
     '/profile': {
       title: 'Profile | myapp',
       content: role ? (
-        <PageCard title={role === 'shelter-coordinator' ? 'Shelter profile' : 'Your profile'} description={profileTypes[role]}>
+        <PageCard title={role === 'shelter-coordinator' ? 'Shelter profile' : role === 'collection-coordinator' ? 'Collection store profile' : 'Your profile'} description={profileTypes[role]}>
           {session && (
             <ProfileForm
               session={session}

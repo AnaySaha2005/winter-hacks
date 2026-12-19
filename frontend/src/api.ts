@@ -7,6 +7,7 @@ export const sessionExpiredEvent = 'myapp:session-expired'
 
 export const profileTypes = {
   'shelter-coordinator': 'Shelter Coordinator',
+  'collection-coordinator': 'Collection Coordinator',
   volunteer: 'Volunteer',
 } as const
 

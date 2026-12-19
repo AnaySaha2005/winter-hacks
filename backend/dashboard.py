@@ -5,9 +5,10 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from backend.auth import StoreDependency, get_account
-from backend.models import AddRequest, AssignDelivery, CompleteDelivery, Identifier, ShelterProfile, VolunteerProfile
+from backend.models import AddRequest, CompleteDelivery, Identifier, ShelterProfile, VolunteerProfile
 from backend.routing import delivery_route
-from database.store import DynamoItem, Store, account_key, encode
+from database.collections import collection_key, collection_queue, new_item, queued_request, read_collection
+from database.store import DynamoItem, Store, encode
 
 router = APIRouter(prefix="/backend", tags=["dashboards"])
 Account = Annotated[DynamoItem, Depends(get_account)]
@@ -77,12 +78,25 @@ def ongoing_requests(account: Account, store: StoreDependency):
     require_role(account, "shelter-coordinator")
     shelter = shelter_profile(account)
     requests = sorted(store.query(account["pk"], "REQUEST#"), key=lambda item: (item["created"], item["id"]))
+    active = [item for item in requests if item["status"] != "completed"]
+    collection_ids = {item["collection_id"] for item in active if item.get("collection_id")}
+    current_by_collection = {}
+    for collection_id in collection_ids:
+        queue = collection_queue(store, collection_id)
+        current_by_collection[collection_id] = queue[0]["id"] if queue else None
+
     return {
         "shelter": {"shelterName": shelter["shelterName"], "location": shelter["location"]}
         if shelter["shelterName"] and shelter["location"] else None,
         "requests": [
-            {"id": item["id"], "itemCount": str(sum(int(line["quantity"]) for line in item["items"]))}
-            for item in requests if item["status"] != "completed"
+            {
+                "id": item["id"],
+                "itemCount": str(sum(int(line["quantity"]) for line in item["items"])),
+                "deliveryStatus": (
+                    "ongoing" if current_by_collection.get(item["collection_id"]) == item["id"] else "upcoming"
+                ) if item.get("collection_id") else None,
+            }
+            for item in active
         ],
     }
 
@@ -95,66 +109,98 @@ def add_request(payload: AddRequest, account: Account, store: StoreDependency):
         "pk": account["pk"], "sk": "REQUEST#" + request_id, "id": request_id,
         "items": [line.model_dump() for line in payload.items], "status": "open", "created": time_ns(),
     }
-    if not store.create(item):
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Could not create the request. Try again.")
+    if payload.collectionId is None:
+        created = store.create(item)
+    else:
+        shelter = shelter_profile(account)
+        if not shelter["shelterName"] or not shelter["location"]:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Save your shelter name and address before requesting a delivery.")
+        if not read_collection(store, payload.collectionId):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Collection store not found.")
+        item["collection_id"] = payload.collectionId
+        queued = queued_request(item, shelter)
+        created = store.transaction(
+            {"ConditionCheck": {
+                "TableName": store.collections_table,
+                "Key": collection_key(payload.collectionId),
+                "ConditionExpression": "attribute_exists(collection_id)",
+            }},
+            new_item(store.table, "pk", item),
+            new_item(store.table, "pk", queued),
+        )
+    if not created:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Could not create the request. Refresh and try again.")
     return supply_request(item)
+
+
+def queue_removal(store: Store, item: DynamoItem) -> DynamoItem:
+    return {"Delete": {
+        "Key": store.key("COLLECTION#" + item["collection_id"], item["sk"]),
+        "ConditionExpression": "shelter_owner = :owner",
+        "ExpressionAttributeValues": encode({":owner": item["pk"]}),
+    }}
 
 
 @router.delete("/remove_request")
 def remove_request(id: RequestId, account: Account, store: StoreDependency):
     require_role(account, "shelter-coordinator")
     key = "REQUEST#" + id
-    if not store.remove_request(account["pk"], key):
-        if store.get(account["pk"], key):
-            raise HTTPException(status.HTTP_409_CONFLICT, "An assigned delivery cannot be removed while in progress.")
+    item = store.get(account["pk"], key)
+    if not item:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found.")
+    if item["status"] == "assigned":
+        raise HTTPException(status.HTTP_409_CONFLICT, "An assigned delivery cannot be removed while in progress.")
+
+    if item.get("collection_id") and item["status"] == "open":
+        removed = store.transaction(
+            {"Delete": {
+                "Key": store.key(item["pk"], item["sk"]),
+                "ConditionExpression": "#status = :open AND collection_id = :collection",
+                "ExpressionAttributeNames": {"#status": "status"},
+                "ExpressionAttributeValues": encode({":open": "open", ":collection": item["collection_id"]}),
+            }},
+            queue_removal(store, item),
+        )
+    else:
+        removed = store.remove_request(account["pk"], key)
+    if not removed:
+        raise HTTPException(status.HTTP_409_CONFLICT, "The request changed. Refresh and try again.")
     return {"ok": True}
+
+
+@router.post("/complete_shelter_delivery")
+def complete_shelter_delivery(payload: CompleteDelivery, account: Account, store: StoreDependency):
+    require_role(account, "shelter-coordinator")
+    item = store.get(account["pk"], "REQUEST#" + payload.id)
+    if not item:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found.")
+    if not item.get("collection_id"):
+        raise HTTPException(status.HTTP_409_CONFLICT, "This request is not linked to a collection store.")
+    if item["status"] == "completed":
+        return supply_request(item)
+    queue = collection_queue(store, item["collection_id"])
+    if not queue or queue[0]["id"] != payload.id or queue[0]["shelter_owner"] != account["pk"]:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only the ongoing delivery can be marked completed.")
+    completed = store.transaction(
+        {"Update": {
+            "Key": store.key(item["pk"], item["sk"]),
+            "ConditionExpression": "#status IN (:open, :assigned) AND collection_id = :collection",
+            "UpdateExpression": "SET #status = :completed",
+            "ExpressionAttributeNames": {"#status": "status"},
+            "ExpressionAttributeValues": encode({
+                ":open": "open", ":assigned": "assigned", ":completed": "completed", ":collection": item["collection_id"],
+            }),
+        }},
+        queue_removal(store, item),
+    )
+    saved = store.get(item["pk"], item["sk"])
+    if not saved or (not completed and saved["status"] != "completed"):
+        raise HTTPException(status.HTTP_409_CONFLICT, "The delivery changed. Refresh and try again.")
+    return supply_request(saved)
 
 
 def delivery_info(item: DynamoItem) -> DynamoItem:
     return {key: item[key] for key in ("id", "source", "pickupAddress", "shelter", "distance", "items")}
-
-
-@router.post("/assign_delivery", status_code=status.HTTP_201_CREATED)
-def assign_delivery(payload: AssignDelivery, account: Account, store: StoreDependency):
-    require_role(account, "shelter-coordinator")
-    shelter = shelter_profile(account)
-    if not shelter["shelterName"] or not shelter["location"]:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Save the shelter name and location before assigning a delivery.")
-    request_key = "REQUEST#" + payload.requestId
-    request_item = store.get(account["pk"], request_key)
-    if not request_item:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found.")
-    if request_item["status"] != "open":
-        raise HTTPException(status.HTTP_409_CONFLICT, "Only an open request can be assigned.")
-    volunteer = account_key(payload.volunteerEmail.lower())
-    delivery_id = uuid4().hex
-    delivery = {
-        "pk": volunteer, "sk": "DELIVERY#" + delivery_id, "id": delivery_id,
-        "source": payload.source, "pickupAddress": payload.pickupAddress,
-        "shelter": {"name": shelter["shelterName"], "location": shelter["location"]},
-        "distance": payload.distance, "items": request_item["items"], "created": time_ns(),
-        "status": "pending", "coordinator": account["pk"], "request_key": request_key,
-    }
-    assigned = store.transaction(
-        {"ConditionCheck": {
-            "Key": store.key(volunteer, "PROFILE"),
-            "ConditionExpression": "#role = :volunteer",
-            "ExpressionAttributeNames": {"#role": "role"},
-            "ExpressionAttributeValues": encode({":volunteer": "volunteer"}),
-        }},
-        {"Update": {
-            "Key": store.key(account["pk"], request_key),
-            "ConditionExpression": "#status = :open",
-            "UpdateExpression": "SET #status = :assigned, delivery_id = :delivery",
-            "ExpressionAttributeNames": {"#status": "status"},
-            "ExpressionAttributeValues": encode({":open": "open", ":assigned": "assigned", ":delivery": delivery_id}),
-        }},
-        {"Put": {"Item": encode(delivery), "ConditionExpression": "attribute_not_exists(pk)"}},
-    )
-    if not assigned:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Assignment failed. Check the volunteer email and request status.")
-    return delivery_info(delivery)
 
 
 def split_deliveries(store: Store, account: DynamoItem) -> tuple[list[DynamoItem], list[DynamoItem]]:
@@ -216,22 +262,23 @@ def complete_delivery(payload: CompleteDelivery, account: Account, store: StoreD
             return delivery_lists(store, account)
         raise HTTPException(status.HTTP_409_CONFLICT, "Only the current delivery can be completed.")
 
-    completed = store.transaction(
-        {"Update": {
-            "Key": store.key(delivery["pk"], delivery["sk"]),
-            "ConditionExpression": "#status = :pending",
-            "UpdateExpression": "SET #status = :completed",
-            "ExpressionAttributeNames": {"#status": "status"},
-            "ExpressionAttributeValues": encode({":pending": "pending", ":completed": "completed"}),
-        }},
-        {"Update": {
+    updates = [{"Update": {
+        "Key": store.key(delivery["pk"], delivery["sk"]),
+        "ConditionExpression": "#status = :pending",
+        "UpdateExpression": "SET #status = :completed",
+        "ExpressionAttributeNames": {"#status": "status"},
+        "ExpressionAttributeValues": encode({":pending": "pending", ":completed": "completed"}),
+    }}]
+    related = store.get(delivery["coordinator"], delivery["request_key"])
+    if related and not related.get("collection_id"):
+        updates.append({"Update": {
             "Key": store.key(delivery["coordinator"], delivery["request_key"]),
             "ConditionExpression": "#status = :assigned AND delivery_id = :delivery",
             "UpdateExpression": "SET #status = :completed",
             "ExpressionAttributeNames": {"#status": "status"},
             "ExpressionAttributeValues": encode({":assigned": "assigned", ":completed": "completed", ":delivery": payload.id}),
-        }},
-    )
+        }})
+    completed = store.transaction(*updates)
     if not completed and owned_delivery(store, account, payload.id)["status"] != "completed":
         raise HTTPException(status.HTTP_409_CONFLICT, "The delivery changed. Refresh and try again.")
     return delivery_lists(store, account)

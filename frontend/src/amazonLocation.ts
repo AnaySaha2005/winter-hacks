@@ -3,7 +3,9 @@ export type Coordinates = [longitude: number, latitude: number]
 type LocationServiceConfig = { region: string; apiKey: string }
 
 type GeocodeResponse = { ResultItems?: { Position?: Coordinates }[] }
-type DirectionsResponse = { Routes?: { Legs?: { Geometry?: { LineString?: Coordinates[] } }[] }[] }
+type DirectionsResponse = {
+  Routes?: { Summary?: { Distance?: number }; Legs?: { Geometry?: { LineString?: Coordinates[] } }[] }[]
+}
 
 export type DeliveryRoute = {
   lines: Coordinates[][]
@@ -56,6 +58,22 @@ async function resolvePoint(config: LocationServiceConfig, label: string, signal
   const position = result.ResultItems?.[0]?.Position
   if (!position) throw new Error('Could not find ' + label + '. Try a full address or latitude and longitude.')
   return position
+}
+
+export async function calculateDrivingDistance(config: LocationServiceConfig, origin: string, destination: string, signal: AbortSignal) {
+  const [start, finish] = await Promise.all([
+    resolvePoint(config, origin, signal),
+    resolvePoint(config, destination, signal),
+  ])
+  const result = await request<DirectionsResponse>(serviceUrl(config, 'routes', '/v2/routes'), {
+    Origin: start,
+    Destination: finish,
+    TravelMode: 'Car',
+    LegAdditionalFeatures: ['Summary'],
+  }, signal)
+  const meters = result.Routes?.[0]?.Summary?.Distance
+  if (typeof meters !== 'number' || !Number.isFinite(meters) || meters < 0) throw new Error('Driving distance is unavailable.')
+  return meters / 1000
 }
 
 export async function calculateDeliveryRoute(config: LocationServiceConfig, origin: string, destination: string, waypoints: string[], signal: AbortSignal): Promise<DeliveryRoute> {

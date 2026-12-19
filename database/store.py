@@ -4,6 +4,7 @@ from typing import Any
 
 import boto3
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from backend.config import Settings, get_settings
@@ -32,6 +33,7 @@ def dynamodb_client(settings: Settings):
             endpoint_url=settings.dynamodb_endpoint,
             aws_access_key_id="local",
             aws_secret_access_key="local",
+            config=Config(connect_timeout=2, read_timeout=4, retries={"mode": "standard", "total_max_attempts": 3}),
         )
     return boto3.client("dynamodb", **options)
 
@@ -40,6 +42,8 @@ class Store:
     def __init__(self, client, table: str):
         self.client = client
         self.table = table
+        self.collections_table = table + "-collection-stores"
+        self.inventory_table = table + "-inventory"
 
     def key(self, pk: str, sk: str) -> DynamoItem:
         return encode({"pk": pk, "sk": sk})

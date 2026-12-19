@@ -1,8 +1,9 @@
-import { api, type ProfileType, type Session } from './api'
+import { api, profileTypes, type ProfileType, type Session } from './api'
 
 export type VolunteerProfile = { name: string; phone: string; description: string }
 export type ShelterProfile = { shelterName: string; location: string; phone: string; description: string }
-export type AccountProfile = VolunteerProfile | ShelterProfile
+export type CollectionProfile = { collectionId: string; storeName: string; coordinatorName: string; location: string; phone: string; description: string }
+export type AccountProfile = VolunteerProfile | ShelterProfile | CollectionProfile
 
 const cacheKey = 'myapp.account-profile'
 
@@ -10,8 +11,8 @@ type CachedAccount = { email: string; role: ProfileType; profile: AccountProfile
 
 export function accountSession(value: unknown): Session {
   if (value && typeof value === 'object' && 'email' in value && typeof value.email === 'string'
-    && 'role' in value && (value.role === 'volunteer' || value.role === 'shelter-coordinator')) {
-    return { email: value.email, role: value.role }
+    && 'role' in value && typeof value.role === 'string' && Object.hasOwn(profileTypes, value.role)) {
+    return { email: value.email, role: value.role as ProfileType }
   }
   throw new Error('The server returned an invalid account session.')
 }
@@ -26,6 +27,13 @@ function profileFrom(value: unknown, role: ProfileType): AccountProfile | null {
   if (role === 'shelter-coordinator' && 'shelterName' in value && typeof value.shelterName === 'string'
     && 'location' in value && typeof value.location === 'string') {
     return { shelterName: value.shelterName, location: value.location, ...fields }
+  }
+  if (role === 'collection-coordinator'
+    && 'collectionId' in value && typeof value.collectionId === 'string'
+    && 'storeName' in value && typeof value.storeName === 'string'
+    && 'coordinatorName' in value && typeof value.coordinatorName === 'string'
+    && 'location' in value && typeof value.location === 'string') {
+    return { collectionId: value.collectionId, storeName: value.storeName, coordinatorName: value.coordinatorName, location: value.location, ...fields }
   }
   return null
 }
@@ -78,7 +86,12 @@ export function clearAccountCache() {
 }
 
 export async function requestAccountProfile(session: Session, options?: RequestInit): Promise<AccountProfile> {
-  const path = session.role === 'shelter-coordinator' ? '/shelter_profile' : '/profile'
+  const profilePaths = {
+    volunteer: '/profile',
+    'shelter-coordinator': '/shelter_profile',
+    'collection-coordinator': '/collection_store',
+  }
+  const path = profilePaths[session.role]
   const data = await api<unknown>(path, options)
   const profile = profileFrom(data, session.role)
   if (!profile) throw new Error('The server returned invalid profile details.')

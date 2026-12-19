@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
 from backend.auth import router as auth_router
+from backend.collection import router as collection_router
 from backend.config import Settings, get_settings
 from backend.dashboard import router as dashboard_router
 from database.store import get_store, store_for
@@ -61,6 +62,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(auth_router)
     app.include_router(dashboard_router)
+    app.include_router(collection_router)
     return app
 
 

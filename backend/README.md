@@ -13,11 +13,11 @@ The HTTP API is under `/backend`. Development OpenAPI docs are at `http://127.0.
 ## Delivery lifecycle
 
 1. The coordinator saves the shelter name and location, then creates a supply request.
-2. The coordinator assigns the request to an existing volunteer and supplies the pickup name, address, and estimated distance.
+2. The volunteer dashboard uses existing delivery records. The coordinator dashboard does not create assignments.
 3. The volunteer sees the first queued delivery as current. Completing it moves it to history and makes the next delivery current. The related supply request is also completed.
 4. A coordinator can delete an open or completed request. Assigned requests remain available until their delivery is completed.
 
-DynamoDB transactions keep assignment and completion consistent across both accounts.
+A DynamoDB transaction completes the delivery and its related supply request together.
 
 [routing.py](routing.py) calls `generate_intermediate_points(source, destination)`. The placeholder returns an empty list. The API therefore returns two route points. The frontend can still use Amazon Location to draw the driving route between them.
 

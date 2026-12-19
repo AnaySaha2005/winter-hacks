@@ -1,25 +1,14 @@
 import { useState, type FormEvent } from 'react'
 import { api, dashboardRefreshMs, useServerData } from './api'
 
-const supplies = [
-  'Blankets',
-  'Winter jackets',
-  'Sweaters',
-  'Thermal clothing',
-  'Winter socks',
-  'Gloves',
-  'Warm hats',
-  'Scarves',
-  'Winter boots',
-  'Sleeping bags',
-] as const
+import { supplies, type Supply } from './supplies'
 
-type Supply = (typeof supplies)[number]
 type RequestItem = { supply: Supply; quantity: number }
 type SupplyRequest = { id: string; items: RequestItem[]; status: 'open' | 'assigned' | 'completed' }
+type CollectionStore = { collectionId: string; storeName: string; location: string }
 type OngoingRequests = {
   shelter: { shelterName: string; location: string } | null
-  requests: { id: string; itemCount: string }[]
+  requests: { id: string; itemCount: string; deliveryStatus: 'ongoing' | 'upcoming' | null }[]
 }
 
 function isRequestItem(value: unknown): value is RequestItem {
@@ -40,6 +29,10 @@ export default function CoordinatorDashboard() {
   const [quantities, setQuantities] = useState<Partial<Record<Supply, string>>>({})
   const { data: requests, setData: setSavedRequests, error } = useServerData<SupplyRequest[]>('/saved_requests')
   const { data: ongoing, error: ongoingError, refresh: refreshOngoing } = useServerData<OngoingRequests>('/ongoing_requests', dashboardRefreshMs)
+  const { data: stores, error: storesError } = useServerData<CollectionStore[]>('/collection_stores')
+  const [selectedStore, setSelectedStore] = useState('')
+  const collectionId = selectedStore || (stores?.length === 1 ? stores[0].collectionId : '')
+  const [completionStatus, setCompletionStatus] = useState('')
   const [status, setStatus] = useState('')
   const [deleteStatus, setDeleteStatus] = useState('')
   const [busy, setBusy] = useState(false)
@@ -58,7 +51,7 @@ export default function CoordinatorDashboard() {
 
   async function addRequest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!requests || busy) return
+    if (!requests || !collectionId || busy) return
     const entries = supplies.flatMap((supply) => {
       const value = quantities[supply]
       return value === undefined ? [] : [{ supply, quantity: Number(value) }]
@@ -73,7 +66,7 @@ export default function CoordinatorDashboard() {
     try {
       const request = await api<SupplyRequest>('/add_request', {
         method: 'POST',
-        body: JSON.stringify({ items: entries }),
+        body: JSON.stringify({ items: entries, collectionId }),
       })
       setSavedRequests((current) => [...(current ?? []), request])
       refreshOngoing()
@@ -81,6 +74,26 @@ export default function CoordinatorDashboard() {
       setStatus('Request saved.')
     } catch (failure) {
       setStatus(failure instanceof Error ? failure.message : 'The request could not be saved.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function completeRequest(id: string) {
+    if (busy) return
+    setBusy(true)
+    setCompletionStatus('')
+    try {
+      const completed = await api<SupplyRequest>('/complete_shelter_delivery', {
+        method: 'POST',
+        body: JSON.stringify({ id }),
+      })
+      setSavedRequests((current) => current?.map((request) => request.id === id ? completed : request) ?? null)
+      refreshOngoing()
+      setCompletionStatus('Request ' + requestLabel(id) + ' marked completed.')
+    } catch (failure) {
+      setCompletionStatus(failure instanceof Error ? failure.message : 'The delivery could not be completed.')
+      refreshOngoing()
     } finally {
       setBusy(false)
     }
@@ -109,31 +122,47 @@ export default function CoordinatorDashboard() {
       <h1>Shelter Coordinator dashboard</h1>
       <section className="page-card dashboard-card ongoing-requests" aria-labelledby="ongoing-heading">
         <h2 id="ongoing-heading">Ongoing requests</h2>
-        <p>Totals reflect the items requested for delivery. Live delivery status is unavailable.</p>
         {ongoing?.shelter && <p><strong>{ongoing.shelter.shelterName}</strong> · {ongoing.shelter.location}</p>}
         {ongoingError ? <p role="alert">{ongoingError}</p> : !ongoing ? (
           <p role="status">Loading ongoing requests…</p>
         ) : ongoing.requests.length === 0 ? <p>No ongoing requests.</p> : (
           <table className="ongoing-table">
             <thead>
-              <tr><th scope="col">Request ID</th><th scope="col">Items requested</th></tr>
+              <tr><th scope="col">Request ID</th><th scope="col">Items requested</th><th scope="col">Delivery</th></tr>
             </thead>
             <tbody>
-              {ongoing.requests.slice().reverse().map(({ id, itemCount }) => (
+              {ongoing.requests.slice().reverse().map(({ id, itemCount, deliveryStatus }) => (
                 <tr key={id}>
                   <th scope="row">{requestLabel(id)}</th>
                   <td>{BigInt(itemCount).toLocaleString()}</td>
+                  <td>{deliveryStatus === 'ongoing' ? (
+                    <button className="button complete-delivery" type="button" disabled={busy}
+                      onClick={() => completeRequest(id)}>Mark completed</button>
+                  ) : deliveryStatus === 'upcoming' ? 'Upcoming' : 'Awaiting delivery'}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
+        <div className="form-status" role="status">{completionStatus}</div>
       </section>
       <div className="dashboard-panels">
         <section className="page-card dashboard-card" aria-labelledby="request-heading">
           <h2 id="request-heading">Request winter supplies</h2>
           <p>Select what your shelter needs and enter a quantity for each item.</p>
           <form onSubmit={addRequest}>
+            <label>
+              Collection store
+              <select required value={collectionId} disabled={busy || !stores?.length}
+                onChange={(event) => setSelectedStore(event.target.value)}>
+                <option value="" disabled>Choose a collection store</option>
+                {stores?.map((store) => (
+                  <option key={store.collectionId} value={store.collectionId}>{store.storeName} · {store.location}</option>
+                ))}
+              </select>
+            </label>
+            {storesError && <p role="alert">{storesError}</p>}
+            {stores?.length === 0 && <p>No collection stores are registered yet.</p>}
             <fieldset className="supply-list" disabled={busy}>
               <legend>Winter supplies</legend>
               {supplies.map((supply) => {
@@ -169,7 +198,7 @@ export default function CoordinatorDashboard() {
                 )
               })}
             </fieldset>
-            <button className="button primary supply-submit" type="submit" disabled={!hasSelection || busy}>Add request</button>
+            <button className="button primary supply-submit" type="submit" disabled={!hasSelection || !collectionId || busy}>Add request</button>
             <div className="form-status" role="status">{status}</div>
           </form>
         </section>
@@ -198,12 +227,7 @@ export default function CoordinatorDashboard() {
                     ))}
                   </dl>
                   <p className="supply-request-status">{requestStatus === 'assigned' ? 'Assigned' : requestStatus === 'completed' ? 'Completed' : 'Open'}</p>
-                  {requestStatus === 'open' && (
-                    <AssignmentForm requestId={id} onAssigned={() => {
-                      setSavedRequests((current) => current?.map((request) => request.id === id ? { ...request, status: 'assigned' } : request) ?? [])
-                      refreshOngoing()
-                    }} />
-                  )}
+
                 </li>
               ))}
             </ol>
@@ -212,49 +236,5 @@ export default function CoordinatorDashboard() {
         </section>
       </div>
     </div>
-  )
-}
-
-function AssignmentForm({ requestId, onAssigned }: { requestId: string; onAssigned: () => void }) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-
-  async function assign(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (busy) return
-    const fields = new FormData(event.currentTarget)
-    setBusy(true)
-    setError('')
-    try {
-      await api('/assign_delivery', {
-        method: 'POST',
-        body: JSON.stringify({
-          requestId,
-          volunteerEmail: fields.get('volunteerEmail'),
-          source: fields.get('source'),
-          pickupAddress: fields.get('pickupAddress'),
-          distance: fields.get('distance'),
-        }),
-      })
-      onAssigned()
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not assign the delivery.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <details className="assignment-form">
-      <summary>Assign delivery</summary>
-      <form onSubmit={assign}>
-        <label>Volunteer email<input name="volunteerEmail" type="email" required disabled={busy} /></label>
-        <label>Pickup name<input name="source" required maxLength={100} disabled={busy} /></label>
-        <label>Pickup address<input name="pickupAddress" required maxLength={250} disabled={busy} /></label>
-        <label>Estimated distance (km)<input name="distance" type="number" min={0} max={50000} step=".01" required disabled={busy} /></label>
-        <button className="button primary" type="submit" disabled={busy}>{busy ? 'Assigning…' : 'Assign delivery'}</button>
-        {error && <p role="alert">{error}</p>}
-      </form>
-    </details>
   )
 }
