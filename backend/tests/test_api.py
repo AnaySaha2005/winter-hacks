@@ -604,3 +604,36 @@ def test_cloud_demo_reset_replaces_records_and_only_allows_loopback(clients):
     with TestClient(cloud, base_url=ORIGIN, headers={"Origin": ORIGIN}, client=("192.0.2.5", 50002)) as client:
         denied = client.post("/backend/signin", json={"email": "volunteer@example.com", "password": CLOUD_DEMO_PASSWORD})
         assert denied.status_code == 401
+
+
+def test_dispatch_plan_and_shared_readings(clients,monkeypatch):
+    from backend.observations import publish,fetch
+    from backend.dispatch import measurement
+    from backend.airroute import roads
+    from time import time
+    shelter,volunteer,other,store=clients
+    signup(shelter,"shelter@example.com","shelter-coordinator")
+    signup(volunteer,"volunteer@example.com","volunteer")
+    signup(other,"zzz@example.com","volunteer")
+    assert shelter.put("/backend/shelter_profile",json={"shelterName":"Example Shelter","location":"2 Duff Street","phone":"555","description":""}).status_code==200
+    for name,address,qty in [('A','14 Sudder Street',3),('B','26 Lee ROad (OC Ganguly Street)',3),('C','22.5881,88.3705',0)]:
+        item=collection_item('store@example.com',dict(storeName=name,coordinatorName='Demo',location=address))
+        store.client.put_item(TableName=store.collections_table,Item=encode(item))
+        store.client.put_item(TableName=store.inventory_table,Item=encode(dict(collection_id=item['collection_id'],supply='Blankets',quantity=qty)))
+    req=shelter.post('/backend/add_request',json={'items':[dict(supply='Blankets',quantity=1)]}).json()['id']
+    publish(store,[(22.558,88.35,27,time()),(22.58,88.37,70,time())])
+    assert len(fetch(store))==2
+    monkeypatch.setenv("AIR_MODE","dynamo")
+    monkeypatch.setattr("backend.observations.get_store",lambda:store)
+    g=roads()
+    monkeypatch.setattr(g,'started',0)
+    monkeypatch.setattr(g,'snapshot',None)
+    match_request(store,RequestJob(requestId=req,shelterKey=account_key("shelter@example.com")),measurement("us-east-1"))
+    url='/backend/route_plan?id='+req
+    assert other.get(url).status_code==404
+    result=volunteer.get(url).json()
+    assert result["assigned_mode"]==result["mode"]=="openaq_pm25_ug_m3"
+    assert result["assigned_score"]==result["score"]
+    assert result["checkpoints"][1]['at_m']==1000
+    assert volunteer.get('/backend/volunteer_requests').json()['current']['source']=='A'
+    assert volunteer.post('/backend/path',json={"source":"C01","destination":"S02"}).status_code==200
