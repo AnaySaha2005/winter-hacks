@@ -9,13 +9,16 @@ The app uses a denormalized account and delivery table, `winter-hacks` by defaul
 | `USER#<email>` | `PROFILE` | Email, Argon2id password hash, role, phone number, and role-specific profile fields |
 | `USER#<coordinator email>` | `REQUEST#<id>` | Supplies, quantities, creation order, request status, optional sender collection ID, and any assigned volunteer delivery ID |
 | `COLLECTION#<collection ID>` | `REQUEST#<id>` | Queued request ID, shelter details, supplies, and creation order |
+| `COLLECTION#<collection ID>` | `QUEUE` | Revision that protects stock checks and edits against concurrent queue changes |
 | `USER#<volunteer email>` | `DELIVERY#<id>` | Pickup, shelter name and address, supply list, order, and linked request keys |
 | `SESSION#<token hash>` | `SESSION` | Email and expiration time |
 | `RATE#<scope>#<identifier hash>` | Time window | Attempt count and expiration time |
 
 The user record carries either personal volunteer fields or shelter facility fields. A delivery keeps a snapshot of the assigned supplies and destination. The frontend never receives password hashes or session tokens in JSON.
 
-Linked requests and queue entries are created together. When the shelter confirms the current delivery, a DynamoDB transaction deletes the queue entry and marks the saved request completed. The earliest remaining entry becomes current.
+A shelter request marked `pending` waits for stock and has no collection queue entry or inventory reservation.
+
+Linked requests and queue entries are created together after checking physical stock against all ongoing and upcoming reservations. Canceling removes the reservation. When the shelter confirms the current delivery or its assigned volunteer completes it, one transaction deducts physical stock, deletes the queue entry, and marks the saved request completed. The earliest remaining entry becomes current. Reservations are derived from existing queue entries, including requests created before this inventory feature.
 
 ## Collection stores and inventory
 

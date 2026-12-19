@@ -27,14 +27,16 @@ function DeliveryDistance({ origin, destination }: { origin: string; destination
   return <span>{distance.toLocaleString(undefined, { maximumFractionDigits: 1 })} km driving</span>
 }
 
-function DeliverySummary({ delivery, origin }: { delivery: Delivery; origin: string }) {
+function DeliverySummary({ delivery, origin, horizontal = false }: { delivery: Delivery; origin: string; horizontal?: boolean }) {
   const destination = delivery.shelter.location
   return (
-    <article className="delivery-card">
-      <h3>{delivery.shelter.name}</h3>
-      <p>{destination}</p>
-      <p><DeliveryDistance key={JSON.stringify([origin, destination])} origin={origin} destination={destination} /></p>
+    <article className={horizontal ? 'delivery-card collection-delivery-row' : 'delivery-card'}>
+      <div>
+        <h3>{delivery.shelter.name}</h3>
+        <p>{destination}</p>
+      </div>
       <p>Request #{delivery.id.slice(0, 8).toUpperCase()}</p>
+      <p><DeliveryDistance key={JSON.stringify([origin, destination])} origin={origin} destination={destination} /></p>
       <ul>
         {delivery.items.map(({ supply, quantity }) => (
           <li key={supply}>{quantity.toLocaleString()} × {supply}</li>
@@ -48,25 +50,25 @@ export default function CollectionDeliveries() {
   const { data, error } = useServerData<CollectionQueue>('/collection_deliveries', dashboardRefreshMs)
 
   return (
-    <div className="dashboard-panels">
-      <section className="page-card dashboard-card">
+    <>
+      <section className="page-card dashboard-card ongoing-requests">
         <h2>Ongoing delivery</h2>
         {error && <p role="alert">{error}</p>}
         {!error && !data && <p role="status">Loading delivery requests…</p>}
         {data && (data.current
-          ? <DeliverySummary key={data.current.id} delivery={data.current} origin={data.origin.location} />
+          ? <DeliverySummary key={data.current.id} delivery={data.current} origin={data.origin.location} horizontal />
           : <p>No ongoing delivery.</p>)}
       </section>
-      <section className="page-card dashboard-card">
+      <section className="page-card dashboard-card ongoing-requests">
         <h2>Upcoming delivery requests</h2>
         {data && (data.upcoming.length
-          ? <ol className="delivery-list">
+          ? <ol className="delivery-list collection-upcoming-list">
               {data.upcoming.map((delivery) => (
                 <li key={delivery.id}><DeliverySummary delivery={delivery} origin={data.origin.location} /></li>
               ))}
             </ol>
           : <p>No upcoming delivery requests.</p>)}
       </section>
-    </div>
+    </>
   )
 }

@@ -150,7 +150,8 @@ def test_shelter_requests_and_existing_volunteer_deliveries(clients):
     assert volunteer.get("/backend/volunteer_request", params={"id": first_delivery}).json()["status"] == "completed"
 
 
-def test_collection_queue_advances_after_shelter_confirms_receipt(clients):
+@pytest.mark.parametrize("previously_completed", [False, True])
+def test_collection_queue_advances_after_volunteer_completion(clients, previously_completed):
     shelter, volunteer, collection, store = clients
     assert seed_demo(store)
     for client, email in (
@@ -168,9 +169,15 @@ def test_collection_queue_advances_after_shelter_confirms_receipt(clients):
     assert volunteer.get("/backend/collection_stores").status_code == 403
     assert shelter.get("/backend/collection_deliveries").status_code == 403
 
+    def inventory(supply):
+        return next(item for item in collection.get("/backend/inventory").json()["items"] if item["supply"] == supply)
+
+    assert inventory("Blankets") == {"supply": "Blankets", "quantity": 25, "reserved": 5, "available": 20}
+
     def add(quantity):
         response = shelter.post("/backend/add_request", json={
-            "collectionId": collection_id, "items": [{"supply": "Gloves", "quantity": quantity}],
+            "collectionId": collection_id,
+            "items": [{"supply": "Gloves", "quantity": quantity}, {"supply": "Blankets", "quantity": 1}],
         })
         assert response.status_code == 201, response.text
         return response.json()["id"]
@@ -182,29 +189,81 @@ def test_collection_queue_advances_after_shelter_confirms_receipt(clients):
     assert queue["current"]["id"] == first
     assert queue["current"]["shelter"] == {"name": "Downtown Demo Shelter", "location": "100 Queen St W, Toronto, ON"}
     assert [item["id"] for item in queue["upcoming"]] == [second, removed]
-    assert queue["upcoming"][0]["items"] == [{"supply": "Gloves", "quantity": 3}]
+    assert queue["upcoming"][0]["items"] == [
+        {"supply": "Gloves", "quantity": 3}, {"supply": "Blankets", "quantity": 1},
+    ]
+    assert inventory("Gloves") == {"supply": "Gloves", "quantity": 48, "reserved": 4, "available": 44}
+    assert inventory("Blankets") == {"supply": "Blankets", "quantity": 25, "reserved": 7, "available": 18}
+
+    overbooked = shelter.post("/backend/add_request", json={
+        "collectionId": collection_id, "items": [{"supply": "Gloves", "quantity": 45}],
+    })
+    assert overbooked.status_code == 409, overbooked.text
+    assert [item["id"] for item in shelter.get("/backend/saved_requests").json()] == [first, second, removed]
+    assert collection.put("/backend/inventory", json={"supply": "Gloves", "quantity": 3}).status_code == 409
+    assert collection.delete("/backend/inventory", params={"supply": "Gloves"}).status_code == 409
     assert shelter.delete("/backend/remove_request", params={"id": removed}).status_code == 200
     assert store.get("COLLECTION#" + collection_id, "REQUEST#" + removed) is None
+    assert inventory("Gloves") == {"supply": "Gloves", "quantity": 48, "reserved": 3, "available": 45}
+    assert inventory("Blankets") == {"supply": "Blankets", "quantity": 25, "reserved": 6, "available": 19}
 
     assert shelter.post("/backend/complete_shelter_delivery", json={"id": second}).status_code == 409
     assert collection.post("/backend/complete_shelter_delivery", json={"id": first}).status_code == 403
     delivery_id = volunteer.get("/backend/volunteer_requests").json()["current"]["id"]
-    assert volunteer.post("/backend/complete_delivery", json={"id": delivery_id}).status_code == 200
-    assert collection.get("/backend/collection_deliveries").json()["current"]["id"] == first
+    if previously_completed:
+        store.update(account_key("volunteer@example.com"), "DELIVERY#" + delivery_id, {"status": "completed"})
+        assert collection.get("/backend/collection_deliveries").json()["current"]["id"] == first
+
+    volunteer_completed = volunteer.post("/backend/complete_delivery", json={"id": delivery_id})
+    assert volunteer_completed.status_code == 200, volunteer_completed.text
+    assert volunteer_completed.json()["completed"][0]["id"] == delivery_id
+    assert collection.get("/backend/collection_deliveries").json()["current"]["id"] == second
+    assert shelter.get("/backend/saved_requests").json()[0]["status"] == "completed"
+    assert volunteer.post("/backend/complete_delivery", json={"id": delivery_id}).json() == volunteer_completed.json()
 
     completed = shelter.post("/backend/complete_shelter_delivery", json={"id": first})
     assert completed.status_code == 200, completed.text
     assert completed.json()["status"] == "completed"
     assert shelter.post("/backend/complete_shelter_delivery", json={"id": first}).json() == completed.json()
     assert store.get("COLLECTION#" + collection_id, "REQUEST#" + first) is None
+    assert inventory("Blankets") == {"supply": "Blankets", "quantity": 20, "reserved": 1, "available": 19}
     queue = collection.get("/backend/collection_deliveries").json()
     assert queue["current"]["id"] == second
     assert queue["upcoming"] == []
     assert shelter.get("/backend/ongoing_requests").json()["requests"] == [
-        {"id": second, "itemCount": "3", "deliveryStatus": "ongoing"},
+        {"id": second, "itemCount": "4", "deliveryStatus": "ongoing"},
     ]
     assert shelter.post("/backend/complete_shelter_delivery", json={"id": second}).status_code == 200
     assert collection.get("/backend/collection_deliveries").json()["current"] is None
+    assert inventory("Gloves") == {"supply": "Gloves", "quantity": 45, "reserved": 0, "available": 45}
+    assert inventory("Blankets") == {"supply": "Blankets", "quantity": 19, "reserved": 0, "available": 19}
+
+
+def test_pending_shelter_request_stays_out_of_delivery_queue(clients):
+    shelter, _, collection, store = clients
+    assert seed_demo(store)
+    for client, email in ((shelter, "shelter@example.com"), (collection, "collection@example.com")):
+        assert client.post("/backend/signin", json={"email": email, "password": DEMO_PASSWORD}).status_code == 200
+
+    collection_id = collection.get("/backend/collection_store").json()["collectionId"]
+    queue_before = collection.get("/backend/collection_deliveries").json()
+    inventory_before = collection.get("/backend/inventory").json()
+    request_id = uuid4().hex
+    items = [{"supply": "Blankets", "quantity": 100}]
+    assert store.create({
+        "pk": account_key("shelter@example.com"), "sk": "REQUEST#" + request_id, "id": request_id,
+        "items": items, "status": "pending", "collection_id": collection_id, "created": time_ns(),
+    })
+
+    saved = shelter.get("/backend/saved_requests").json()
+    assert {"id": request_id, "items": items, "status": "pending"} in saved
+    ongoing = shelter.get("/backend/ongoing_requests").json()["requests"]
+    assert all(item["id"] != request_id for item in ongoing)
+    assert shelter.post("/backend/complete_shelter_delivery", json={"id": request_id}).status_code == 409
+    assert collection.get("/backend/collection_deliveries").json() == queue_before
+    assert collection.get("/backend/inventory").json() == inventory_before
+    assert shelter.delete("/backend/remove_request", params={"id": request_id}).status_code == 200
+    assert all(item["id"] != request_id for item in shelter.get("/backend/saved_requests").json())
 
 
 def test_allowed_origin_and_validation(clients):
@@ -272,7 +331,7 @@ def test_collection_ownership_and_inventory(clients):
     )["Item"]
     assert stock["quantity"] == {"N": "15"}
     assert coordinator.delete("/backend/inventory", params={"supply": "Gloves"}).status_code == 200
-    assert coordinator.get("/backend/inventory").json()["items"] == [{"supply": "Blankets", "quantity": 15}]
+    assert coordinator.get("/backend/inventory").json()["items"] == [{"supply": "Blankets", "quantity": 15, "reserved": 0, "available": 15}]
 
 
 def test_seed_demo_is_repeatable_without_overwriting_inventory(clients):
@@ -287,7 +346,7 @@ def test_seed_demo_is_repeatable_without_overwriting_inventory(clients):
     assert len(collection.get("/backend/inventory").json()["items"]) == 3
     assert collection.put("/backend/inventory", json={"supply": "Blankets", "quantity": 99}).status_code == 200
     assert not seed_demo(store)
-    assert {"supply": "Blankets", "quantity": 99} in collection.get("/backend/inventory").json()["items"]
+    assert {"supply": "Blankets", "quantity": 99, "reserved": 5, "available": 94} in collection.get("/backend/inventory").json()["items"]
 
 def test_demo_account_cannot_sign_in_outside_local_development(clients):
     *_, store = clients

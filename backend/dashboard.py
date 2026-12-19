@@ -7,7 +7,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from backend.auth import StoreDependency, get_account
 from backend.models import AddRequest, CompleteDelivery, Identifier, ShelterProfile, VolunteerProfile
 from backend.routing import delivery_route
-from database.collections import collection_key, collection_queue, new_item, queued_request, read_collection
+from database.collections import (
+    advance_queue_revision, collection_key, collection_queue, dispatch_stock, new_item, queue_revision,
+    queued_request, read_collection, require_available_stock, reserved_inventory,
+)
 from database.store import DynamoItem, Store, encode
 
 router = APIRouter(prefix="/backend", tags=["dashboards"])
@@ -78,7 +81,7 @@ def ongoing_requests(account: Account, store: StoreDependency):
     require_role(account, "shelter-coordinator")
     shelter = shelter_profile(account)
     requests = sorted(store.query(account["pk"], "REQUEST#"), key=lambda item: (item["created"], item["id"]))
-    active = [item for item in requests if item["status"] != "completed"]
+    active = [item for item in requests if item["status"] in {"open", "assigned"}]
     collection_ids = {item["collection_id"] for item in active if item.get("collection_id")}
     current_by_collection = {}
     for collection_id in collection_ids:
@@ -118,6 +121,10 @@ def add_request(payload: AddRequest, account: Account, store: StoreDependency):
         if not read_collection(store, payload.collectionId):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Collection store not found.")
         item["collection_id"] = payload.collectionId
+        revision = queue_revision(store, payload.collectionId)
+        queue = collection_queue(store, payload.collectionId)
+        if queue:
+            item["created"] = max(item["created"], int(queue[-1]["created"]) + 1)
         queued = queued_request(item, shelter)
         created = store.transaction(
             {"ConditionCheck": {
@@ -127,9 +134,11 @@ def add_request(payload: AddRequest, account: Account, store: StoreDependency):
             }},
             new_item(store.table, "pk", item),
             new_item(store.table, "pk", queued),
+            advance_queue_revision(store, payload.collectionId, revision),
+            *require_available_stock(store, payload.collectionId, item["items"], reserved_inventory(queue)),
         )
     if not created:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Could not create the request. Refresh and try again.")
+        raise HTTPException(status.HTTP_409_CONFLICT, "The store has insufficient available stock for this request or its queue changed. Check the quantities and try again.")
     return supply_request(item)
 
 
@@ -152,6 +161,8 @@ def remove_request(id: RequestId, account: Account, store: StoreDependency):
         raise HTTPException(status.HTTP_409_CONFLICT, "An assigned delivery cannot be removed while in progress.")
 
     if item.get("collection_id") and item["status"] == "open":
+        collection_id = item["collection_id"]
+        revision = queue_revision(store, collection_id)
         removed = store.transaction(
             {"Delete": {
                 "Key": store.key(item["pk"], item["sk"]),
@@ -160,12 +171,46 @@ def remove_request(id: RequestId, account: Account, store: StoreDependency):
                 "ExpressionAttributeValues": encode({":open": "open", ":collection": item["collection_id"]}),
             }},
             queue_removal(store, item),
+            advance_queue_revision(store, collection_id, revision),
         )
     else:
-        removed = store.remove_request(account["pk"], key)
+        removed = store.remove_request(account["pk"], key, item["status"])
     if not removed:
         raise HTTPException(status.HTTP_409_CONFLICT, "The request changed. Refresh and try again.")
     return {"ok": True}
+
+
+def finish_supply_request(
+    store: Store, item: DynamoItem, revision: str | None = None, delivery_id: str | None = None,
+) -> list[DynamoItem]:
+    names = {"#status": "status"}
+    values = {":completed": "completed", ":assigned": "assigned"}
+    if delivery_id is None:
+        condition = "#status IN (:open, :assigned)"
+        values[":open"] = "open"
+    else:
+        condition = "#status = :assigned AND delivery_id = :delivery"
+        values[":delivery"] = delivery_id
+
+    collection_id = item.get("collection_id")
+    if collection_id:
+        condition += " AND collection_id = :collection"
+        values[":collection"] = collection_id
+
+    operations = [{"Update": {
+        "Key": store.key(item["pk"], item["sk"]),
+        "ConditionExpression": condition,
+        "UpdateExpression": "SET #status = :completed",
+        "ExpressionAttributeNames": names,
+        "ExpressionAttributeValues": encode(values),
+    }}]
+    if collection_id:
+        operations.extend([
+            queue_removal(store, item),
+            advance_queue_revision(store, collection_id, revision),
+            *dispatch_stock(store, collection_id, item["items"]),
+        ])
+    return operations
 
 
 @router.post("/complete_shelter_delivery")
@@ -178,24 +223,20 @@ def complete_shelter_delivery(payload: CompleteDelivery, account: Account, store
         raise HTTPException(status.HTTP_409_CONFLICT, "This request is not linked to a collection store.")
     if item["status"] == "completed":
         return supply_request(item)
-    queue = collection_queue(store, item["collection_id"])
+    if item["status"] == "pending":
+        raise HTTPException(status.HTTP_409_CONFLICT, "This request is waiting for stock.")
+    collection_id = item["collection_id"]
+    revision = queue_revision(store, collection_id)
+    queue = collection_queue(store, collection_id)
     if not queue or queue[0]["id"] != payload.id or queue[0]["shelter_owner"] != account["pk"]:
+        saved = store.get(item["pk"], item["sk"])
+        if saved and saved["status"] == "completed":
+            return supply_request(saved)
         raise HTTPException(status.HTTP_409_CONFLICT, "Only the ongoing delivery can be marked completed.")
-    completed = store.transaction(
-        {"Update": {
-            "Key": store.key(item["pk"], item["sk"]),
-            "ConditionExpression": "#status IN (:open, :assigned) AND collection_id = :collection",
-            "UpdateExpression": "SET #status = :completed",
-            "ExpressionAttributeNames": {"#status": "status"},
-            "ExpressionAttributeValues": encode({
-                ":open": "open", ":assigned": "assigned", ":completed": "completed", ":collection": item["collection_id"],
-            }),
-        }},
-        queue_removal(store, item),
-    )
+    completed = store.transaction(*finish_supply_request(store, item, revision))
     saved = store.get(item["pk"], item["sk"])
     if not saved or (not completed and saved["status"] != "completed"):
-        raise HTTPException(status.HTTP_409_CONFLICT, "The delivery changed. Refresh and try again.")
+        raise HTTPException(status.HTTP_409_CONFLICT, "The queue changed or there is insufficient physical stock. Refresh and try again.")
     return supply_request(saved)
 
 
@@ -254,31 +295,30 @@ def request_route(id: RequestId, account: Account, store: StoreDependency):
 def complete_delivery(payload: CompleteDelivery, account: Account, store: StoreDependency):
     require_role(account, "volunteer")
     delivery = owned_delivery(store, account, payload.id)
-    if delivery["status"] == "completed":
-        return delivery_lists(store, account)
-    pending, _ = split_deliveries(store, account)
-    if not pending or pending[0]["id"] != payload.id:
-        if owned_delivery(store, account, payload.id)["status"] == "completed":
-            return delivery_lists(store, account)
-        raise HTTPException(status.HTTP_409_CONFLICT, "Only the current delivery can be completed.")
-
-    updates = [{"Update": {
-        "Key": store.key(delivery["pk"], delivery["sk"]),
-        "ConditionExpression": "#status = :pending",
-        "UpdateExpression": "SET #status = :completed",
-        "ExpressionAttributeNames": {"#status": "status"},
-        "ExpressionAttributeValues": encode({":pending": "pending", ":completed": "completed"}),
-    }}]
     related = store.get(delivery["coordinator"], delivery["request_key"])
-    if related and not related.get("collection_id"):
+    updates = []
+    if delivery["status"] != "completed":
+        pending, _ = split_deliveries(store, account)
+        if not pending or pending[0]["id"] != payload.id:
+            if owned_delivery(store, account, payload.id)["status"] == "completed":
+                return delivery_lists(store, account)
+            raise HTTPException(status.HTTP_409_CONFLICT, "Only the current delivery can be completed.")
         updates.append({"Update": {
-            "Key": store.key(delivery["coordinator"], delivery["request_key"]),
-            "ConditionExpression": "#status = :assigned AND delivery_id = :delivery",
+            "Key": store.key(delivery["pk"], delivery["sk"]),
+            "ConditionExpression": "#status = :pending",
             "UpdateExpression": "SET #status = :completed",
             "ExpressionAttributeNames": {"#status": "status"},
-            "ExpressionAttributeValues": encode({":assigned": "assigned", ":completed": "completed", ":delivery": payload.id}),
+            "ExpressionAttributeValues": encode({":pending": "pending", ":completed": "completed"}),
         }})
-    completed = store.transaction(*updates)
-    if not completed and owned_delivery(store, account, payload.id)["status"] != "completed":
-        raise HTTPException(status.HTTP_409_CONFLICT, "The delivery changed. Refresh and try again.")
+
+    if related and related["status"] != "completed":
+        collection_id = related.get("collection_id")
+        revision = queue_revision(store, collection_id) if collection_id else None
+        updates.extend(finish_supply_request(store, related, revision, delivery["id"]))
+
+    if updates and not store.transaction(*updates):
+        saved = store.get(delivery["coordinator"], delivery["request_key"])
+        delivery_completed = owned_delivery(store, account, payload.id)["status"] == "completed"
+        if not delivery_completed or (related and not (saved and saved["status"] == "completed")):
+            raise HTTPException(status.HTTP_409_CONFLICT, "The delivery changed or there is insufficient stock. Refresh and try again.")
     return delivery_lists(store, account)

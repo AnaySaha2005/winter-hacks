@@ -76,13 +76,13 @@ class Store:
     def delete(self, pk: str, sk: str) -> None:
         self.client.delete_item(TableName=self.table, Key=self.key(pk, sk))
 
-    def remove_request(self, pk: str, sk: str) -> bool:
+    def remove_request(self, pk: str, sk: str, expected_status: str) -> bool:
         try:
             self.client.delete_item(
                 TableName=self.table, Key=self.key(pk, sk),
-                ConditionExpression="attribute_exists(pk) AND #status <> :assigned",
+                ConditionExpression="#status = :expected",
                 ExpressionAttributeNames={"#status": "status"},
-                ExpressionAttributeValues=encode({":assigned": "assigned"}),
+                ExpressionAttributeValues=encode({":expected": expected_status}),
             )
             return True
         except self.client.exceptions.ConditionalCheckFailedException:

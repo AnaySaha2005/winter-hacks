@@ -4,7 +4,7 @@ import { api, dashboardRefreshMs, useServerData } from './api'
 import { supplies, type Supply } from './supplies'
 
 type RequestItem = { supply: Supply; quantity: number }
-type SupplyRequest = { id: string; items: RequestItem[]; status: 'open' | 'assigned' | 'completed' }
+type SupplyRequest = { id: string; items: RequestItem[]; status: 'open' | 'pending' | 'assigned' | 'completed' }
 type CollectionStore = { collectionId: string; storeName: string; location: string }
 type OngoingRequests = {
   shelter: { shelterName: string; location: string } | null
@@ -25,9 +25,46 @@ function requestLabel(id: string) {
 }
 
 
+const requestStatusLabels = {
+  open: 'Open',
+  pending: 'Waiting for stock',
+  assigned: 'Assigned',
+  completed: 'Completed',
+}
+
+function RequestList({ requests, busy, onDelete }: {
+  requests: SupplyRequest[]
+  busy: boolean
+  onDelete: (id: string) => void
+}) {
+  return (
+    <ol className="request-list">
+      {requests.map(({ id, items, status }) => (
+        <li key={id}>
+          <div className="saved-request-header">
+            <h3>Request {requestLabel(id)}</h3>
+            <button className="button secondary delete-request" type="button"
+              aria-label={'Delete request ' + requestLabel(id)} disabled={busy || status === 'assigned'}
+              onClick={() => onDelete(id)}>Delete</button>
+          </div>
+          <dl>
+            {items.map(({ supply, quantity }) => (
+              <div key={supply}>
+                <dt>{supply}</dt>
+                <dd>{quantity.toLocaleString()}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="supply-request-status">{requestStatusLabels[status]}</p>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
 export default function CoordinatorDashboard() {
   const [quantities, setQuantities] = useState<Partial<Record<Supply, string>>>({})
-  const { data: requests, setData: setSavedRequests, error } = useServerData<SupplyRequest[]>('/saved_requests')
+  const { data: requests, setData: setSavedRequests, error, refresh: refreshSaved } = useServerData<SupplyRequest[]>('/saved_requests', dashboardRefreshMs)
   const { data: ongoing, error: ongoingError, refresh: refreshOngoing } = useServerData<OngoingRequests>('/ongoing_requests', dashboardRefreshMs)
   const { data: stores, error: storesError } = useServerData<CollectionStore[]>('/collection_stores')
   const [selectedStore, setSelectedStore] = useState('')
@@ -37,6 +74,8 @@ export default function CoordinatorDashboard() {
   const [deleteStatus, setDeleteStatus] = useState('')
   const [busy, setBusy] = useState(false)
   const newestFirst = requests?.slice().reverse() ?? []
+  const pending = newestFirst.filter((request) => request.status === 'pending')
+  const saved = newestFirst.filter((request) => request.status !== 'pending')
   const hasSelection = supplies.some((supply) => quantities[supply] !== undefined)
 
   function toggleSupply(supply: Supply, selected: boolean) {
@@ -69,6 +108,7 @@ export default function CoordinatorDashboard() {
         body: JSON.stringify({ items: entries, collectionId }),
       })
       setSavedRequests((current) => [...(current ?? []), request])
+      refreshSaved()
       refreshOngoing()
       setQuantities({})
       setStatus('Request saved.')
@@ -89,6 +129,7 @@ export default function CoordinatorDashboard() {
         body: JSON.stringify({ id }),
       })
       setSavedRequests((current) => current?.map((request) => request.id === id ? completed : request) ?? null)
+      refreshSaved()
       refreshOngoing()
       setCompletionStatus('Request ' + requestLabel(id) + ' marked completed.')
     } catch (failure) {
@@ -105,6 +146,7 @@ export default function CoordinatorDashboard() {
     try {
       await api('/remove_request?' + new URLSearchParams({ id: String(id) }), { method: 'DELETE' })
       setSavedRequests((current) => current?.filter((request) => request.id !== id) ?? [])
+      refreshSaved()
       refreshOngoing()
       setDeleteStatus('Request ' + requestLabel(id) + ' deleted.')
     } catch (failure) {
@@ -114,12 +156,13 @@ export default function CoordinatorDashboard() {
     }
   }
 
-  if (error) return <div className="dashboard"><h1>Shelter Coordinator dashboard</h1><p role="alert">{error}</p></div>
+  if (error && !requests) return <div className="dashboard"><h1>Shelter Coordinator dashboard</h1><p role="alert">{error}</p></div>
   if (!requests) return <div className="dashboard"><h1>Shelter Coordinator dashboard</h1><p role="status">Loading requests…</p></div>
 
   return (
     <div className="dashboard">
       <h1>Shelter Coordinator dashboard</h1>
+      {error && <p role="alert">{error}</p>}
       <section className="page-card dashboard-card ongoing-requests" aria-labelledby="ongoing-heading">
         <h2 id="ongoing-heading">Ongoing requests</h2>
         {ongoing?.shelter && <p><strong>{ongoing.shelter.shelterName}</strong> · {ongoing.shelter.location}</p>}
@@ -145,6 +188,12 @@ export default function CoordinatorDashboard() {
           </table>
         )}
         <div className="form-status" role="status">{completionStatus}</div>
+      </section>
+      <section className="page-card dashboard-card ongoing-requests" aria-labelledby="pending-heading">
+        <h2 id="pending-heading">Pending requests</h2>
+        {pending.length > 0
+          ? <RequestList requests={pending} busy={busy} onDelete={deleteRequest} />
+          : <p>No requests are waiting for stock.</p>}
       </section>
       <div className="dashboard-panels">
         <section className="page-card dashboard-card" aria-labelledby="request-heading">
@@ -204,37 +253,12 @@ export default function CoordinatorDashboard() {
         </section>
         <section className="page-card dashboard-card" aria-labelledby="saved-requests-heading">
           <h2 id="saved-requests-heading">Saved requests</h2>
-          {newestFirst.length === 0 ? <p>No requests yet.</p> : (
-            <ol className="request-list">
-              {newestFirst.map(({ id, items, status: requestStatus }) => (
-                <li key={id}>
-                  <div className="saved-request-header">
-                    <h3>Request {requestLabel(id)}</h3>
-                    <button
-                      className="button secondary delete-request"
-                      type="button"
-                      aria-label={'Delete request ' + requestLabel(id)}
-                      disabled={busy || requestStatus === 'assigned'}
-                      onClick={() => deleteRequest(id)}
-                    >Delete</button>
-                  </div>
-                  <dl>
-                    {items.map(({ supply, quantity }) => (
-                      <div key={supply}>
-                        <dt>{supply}</dt>
-                        <dd>{quantity}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                  <p className="supply-request-status">{requestStatus === 'assigned' ? 'Assigned' : requestStatus === 'completed' ? 'Completed' : 'Open'}</p>
-
-                </li>
-              ))}
-            </ol>
-          )}
-          <div className="delete-status" role="status">{deleteStatus}</div>
+          {saved.length > 0
+            ? <RequestList requests={saved} busy={busy} onDelete={deleteRequest} />
+            : <p>No saved requests.</p>}
         </section>
       </div>
+      <div className="delete-status" role="status">{deleteStatus}</div>
     </div>
   )
 }

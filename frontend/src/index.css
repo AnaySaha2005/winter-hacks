@@ -354,6 +354,19 @@ textarea { resize: vertical; }
 .delivery-list { list-style: none; padding: 0; margin: 0; display: grid; gap: .8rem; }
 .delivery-card { padding: 1rem; background: #f5f9ff; border: 1px solid var(--line); border-radius: .7rem; }
 .delivery-card h3 { margin: 0 0 .7rem; font-size: 1rem; color: var(--blue); }
+.collection-delivery-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: .75rem 1.5rem;
+  margin-top: 1rem;
+}
+.collection-delivery-row > p, .collection-delivery-row > ul, .collection-delivery-row div > p { margin: 0; }
+.collection-upcoming-list {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  margin-top: 1rem;
+}
 .delivery-stops { display: grid; grid-template-columns: 1fr 2fr 2fr; gap: .75rem; margin: 0; }
 .delivery-stops dt { color: var(--muted); font-size: .875rem; }
 .delivery-stops dd { margin: .2rem 0 0; font-weight: 650; }
@@ -422,5 +435,5 @@ textarea { resize: vertical; }
 .supply-request-status { margin: .55rem 0 0; font-size: .9rem; }
 
 .collection-id { overflow-wrap: anywhere; }
-.inventory-table { margin-top: 1rem; }
-.inventory-table td:nth-child(2) { font-variant-numeric: tabular-nums; }
+.inventory-table-scroll { margin-top: 1rem; overflow-x: auto; }
+.inventory-table { min-width: 24rem; }

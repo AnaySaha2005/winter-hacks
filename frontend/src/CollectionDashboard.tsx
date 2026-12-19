@@ -4,7 +4,7 @@ import CollectionDeliveries from './CollectionDeliveries'
 import type { CollectionProfile } from './profileCache'
 import { supplies, type Supply } from './supplies'
 
-type StockItem = { supply: Supply; quantity: number }
+type StockItem = { supply: Supply; quantity: number; reserved: number; available: number }
 type Inventory = { collectionId: string; items: StockItem[] }
 
 export default function CollectionDashboard({ collection }: { collection: CollectionProfile | null }) {
@@ -80,7 +80,7 @@ export default function CollectionDashboard({ collection }: { collection: Collec
       <div className="dashboard-panels">
         <section className="page-card dashboard-card">
           <h2>Update inventory</h2>
-          <p>Choose a supply and enter the total quantity currently in stock.</p>
+          <p>Enter the total number physically in stock. Ongoing and upcoming deliveries are reserved from that total.</p>
           <form onSubmit={saveItem}>
             <label>
               Supply
@@ -103,19 +103,23 @@ export default function CollectionDashboard({ collection }: { collection: Collec
           {error && <p role="alert">{error}</p>}
           {!error && !data && <p role="status">Loading inventory…</p>}
           {data && (data.items.length > 0 ? (
-            <table className="ongoing-table inventory-table">
-              <thead><tr><th scope="col">Supply</th><th scope="col">In stock</th><th scope="col">Actions</th></tr></thead>
-              <tbody>
-                {data.items.map((item) => (
-                  <tr key={item.supply}>
-                    <th scope="row">{item.supply}</th>
-                    <td>{item.quantity.toLocaleString()}</td>
-                    <td><button className="button secondary delete-request" type="button" disabled={busy}
-                      aria-label={'Remove ' + item.supply} onClick={() => removeItem(item.supply)}>Remove</button></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="inventory-table-scroll">
+              <table className="ongoing-table inventory-table">
+                <thead><tr><th scope="col">Supply</th><th scope="col">In stock</th><th scope="col">Reserved</th><th scope="col">Available</th><th scope="col">Actions</th></tr></thead>
+                <tbody>
+                  {data.items.map((item) => (
+                    <tr key={item.supply}>
+                      <th scope="row">{item.supply}</th>
+                      <td>{item.quantity.toLocaleString()}</td>
+                      <td>{item.reserved.toLocaleString()}</td>
+                      <td><strong>{item.available.toLocaleString()}</strong></td>
+                      <td><button className="button secondary delete-request" type="button" disabled={busy || item.reserved > 0}
+                        aria-label={'Remove ' + item.supply} onClick={() => removeItem(item.supply)}>Remove</button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           ) : <p>No inventory items yet.</p>)}
         </section>
       </div>

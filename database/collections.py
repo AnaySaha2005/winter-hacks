@@ -1,7 +1,8 @@
+from collections import Counter
 from typing import Any
 from uuid import uuid4
 
-from database.store import Store, decode, encode
+from database.store import DynamoItem, Store, decode, encode
 
 
 def collection_item(email: str, details: dict[str, Any]) -> dict[str, Any]:
@@ -51,7 +52,9 @@ def read_inventory(store: Store, collection_id: str) -> list[dict[str, Any]]:
         params["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
 
-def inventory_change(store: Store, collection: dict[str, Any], supply: str, quantity: int | None) -> bool:
+def inventory_change(
+    store: Store, collection: DynamoItem, supply: str, quantity: int | None, revision: str | None,
+) -> bool:
     collection_id = collection["collection_id"]
     check = {"ConditionCheck": {
         "TableName": store.collections_table, "Key": collection_key(collection_id),
@@ -65,7 +68,7 @@ def inventory_change(store: Store, collection: dict[str, Any], supply: str, quan
         change = {"Put": {
             "TableName": store.inventory_table, "Item": encode({**key, "quantity": quantity}),
         }}
-    return store.transaction(check, change)
+    return store.transaction(check, queue_revision_check(store, collection_id, revision), change)
 
 
 def collection_directory(store: Store) -> list[dict[str, Any]]:
@@ -94,3 +97,60 @@ def queued_request(item: dict[str, Any], shelter: dict[str, str]) -> dict[str, A
 
 def collection_queue(store: Store, collection_id: str) -> list[dict[str, Any]]:
     return sorted(store.query("COLLECTION#" + collection_id, "REQUEST#"), key=lambda item: (item["created"], item["id"]))
+
+
+def queue_revision(store: Store, collection_id: str) -> str | None:
+    item = store.get("COLLECTION#" + collection_id, "QUEUE")
+    return item["revision"] if item else None
+
+
+def queue_revision_check(store: Store, collection_id: str, revision: str | None) -> DynamoItem:
+    condition: DynamoItem = {"Key": store.key("COLLECTION#" + collection_id, "QUEUE")}
+    if revision is None:
+        condition["ConditionExpression"] = "attribute_not_exists(revision)"
+    else:
+        condition["ConditionExpression"] = "revision = :previous"
+        condition["ExpressionAttributeValues"] = encode({":previous": revision})
+    return {"ConditionCheck": condition}
+
+
+def advance_queue_revision(store: Store, collection_id: str, revision: str | None) -> DynamoItem:
+    update = queue_revision_check(store, collection_id, revision)["ConditionCheck"]
+    update["UpdateExpression"] = "SET revision = :next"
+    update.setdefault("ExpressionAttributeValues", {}).update(encode({":next": uuid4().hex}))
+    return {"Update": update}
+
+
+def reserved_inventory(queue: list[DynamoItem]) -> Counter[str]:
+    reserved: Counter[str] = Counter()
+    for request in queue:
+        for line in request["items"]:
+            reserved[line["supply"]] += int(line["quantity"])
+    return reserved
+
+
+def require_available_stock(
+    store: Store, collection_id: str, items: list[DynamoItem], reserved: Counter[str],
+) -> list[DynamoItem]:
+    return [
+        {"ConditionCheck": {
+            "TableName": store.inventory_table,
+            "Key": encode({"collection_id": collection_id, "supply": line["supply"]}),
+            "ConditionExpression": "quantity >= :required",
+            "ExpressionAttributeValues": encode({":required": reserved[line["supply"]] + int(line["quantity"])}),
+        }}
+        for line in items
+    ]
+
+
+def dispatch_stock(store: Store, collection_id: str, items: list[DynamoItem]) -> list[DynamoItem]:
+    return [
+        {"Update": {
+            "TableName": store.inventory_table,
+            "Key": encode({"collection_id": collection_id, "supply": line["supply"]}),
+            "ConditionExpression": "quantity >= :outgoing",
+            "UpdateExpression": "SET quantity = quantity - :outgoing",
+            "ExpressionAttributeValues": encode({":outgoing": line["quantity"]}),
+        }}
+        for line in items
+    ]

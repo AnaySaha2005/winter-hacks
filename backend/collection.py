@@ -5,7 +5,9 @@ from fastapi import APIRouter, HTTPException, Query, status
 from backend.auth import StoreDependency
 from backend.dashboard import Account, require_role
 from backend.models import CollectionProfile, InventoryItem, Supply
-from database.collections import collection_directory, collection_queue, inventory_change, read_collection, read_inventory
+from database.collections import (
+    collection_directory, collection_queue, inventory_change, queue_revision, read_collection, read_inventory, reserved_inventory,
+)
 from database.store import encode
 
 router = APIRouter(prefix="/backend", tags=["collection stores"])
@@ -85,27 +87,50 @@ def collection_deliveries(account: Account, store: StoreDependency):
         "upcoming": deliveries[1:],
     }
 
+
+def inventory_item(supply: str, quantity: int, reserved: int):
+    return {"supply": supply, "quantity": quantity, "reserved": reserved, "available": max(0, quantity - reserved)}
+
+
 @router.get("/inventory")
 def get_inventory(account: Account, store: StoreDependency):
     collection = owned_collection(account, store)
-    items = read_inventory(store, collection["collection_id"])
-    return {
-        "collectionId": collection["collection_id"],
-        "items": [{"supply": item["supply"], "quantity": int(item["quantity"])} for item in items],
-    }
+    collection_id = collection["collection_id"]
+    for _ in range(3):
+        revision = queue_revision(store, collection_id)
+        reserved = reserved_inventory(collection_queue(store, collection_id))
+        stock = {item["supply"]: int(item["quantity"]) for item in read_inventory(store, collection_id)}
+        if queue_revision(store, collection_id) == revision:
+            return {
+                "collectionId": collection_id,
+                "items": [
+                    inventory_item(supply, stock.get(supply, 0), reserved[supply])
+                    for supply in sorted(stock.keys() | reserved.keys())
+                ],
+            }
+    raise HTTPException(status.HTTP_409_CONFLICT, "Inventory changed. Refresh and try again.")
 
 
 @router.put("/inventory")
 def save_inventory(payload: InventoryItem, account: Account, store: StoreDependency):
     collection = owned_collection(account, store)
-    if not inventory_change(store, collection, payload.supply, payload.quantity):
+    collection_id = collection["collection_id"]
+    revision = queue_revision(store, collection_id)
+    reserved = reserved_inventory(collection_queue(store, collection_id))[payload.supply]
+    if payload.quantity < reserved:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Keep at least {reserved} in stock for queued deliveries.")
+    if not inventory_change(store, collection, payload.supply, payload.quantity, revision):
         raise HTTPException(status.HTTP_409_CONFLICT, "Inventory changed. Refresh and try again.")
-    return payload
+    return inventory_item(payload.supply, payload.quantity, reserved)
 
 
 @router.delete("/inventory")
 def remove_inventory(supply: Annotated[Supply, Query()], account: Account, store: StoreDependency):
     collection = owned_collection(account, store)
-    if not inventory_change(store, collection, supply, None):
+    collection_id = collection["collection_id"]
+    revision = queue_revision(store, collection_id)
+    if reserved_inventory(collection_queue(store, collection_id))[supply]:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This supply is reserved for queued deliveries.")
+    if not inventory_change(store, collection, supply, None, revision):
         raise HTTPException(status.HTTP_409_CONFLICT, "Inventory changed. Refresh and try again.")
     return {"ok": True}

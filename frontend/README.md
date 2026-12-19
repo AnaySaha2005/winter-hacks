@@ -8,7 +8,7 @@ myapp helps a shelter request winter supplies and lets a volunteer see where to 
 | --- | --- | --- |
 | Home, About, Contact | Public landing and information pages. The Contact form has no delivery service yet. | [App.tsx](src/App.tsx) |
 | Sign in and Sign up | Email and password signup and sign-in. Signup also collects the role and phone number. | [App.tsx](src/App.tsx) |
-| Volunteer dashboard | Current, upcoming, and completed deliveries. Every delivery opens its details and map. The current delivery can be completed from the dashboard or its detail page. Completing from the detail page returns to the dashboard. | [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx) |
+| Volunteer dashboard | Current, upcoming, and completed deliveries. Every delivery opens its details and map. The current delivery can be completed from the dashboard or its detail page. Completing from the detail page returns to the dashboard. Completion also closes the linked shelter request and removes it from the collection queue. | [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx) |
 | Delivery request | Pickup details, the destination shelter, the intermediate points supplied with the route, and the route on an Amazon Location map. | [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx), [AwsRouteMap.tsx](src/AwsRouteMap.tsx) |
 | Shelter Coordinator dashboard | Request supplies from a collection store, view delivery status, confirm receipt, and manage saved requests. | [CoordinatorDashboard.tsx](src/CoordinatorDashboard.tsx) |
 | Collection Coordinator dashboard | View store inventory and the ongoing and upcoming deliveries with driving distances. | [CollectionDashboard.tsx](src/CollectionDashboard.tsx), [CollectionDeliveries.tsx](src/CollectionDeliveries.tsx) |
@@ -24,8 +24,8 @@ Vite forwards `/backend/*` to `http://127.0.0.1:3001` during development. Set `M
 
 - **Volunteer requests** are always fetched from the backend. [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx) calls `useServerData`, whose [useEffect](src/api.ts) fetches on mount and again 30 seconds after each response while the page stays open.
 - **Routes** load from `GET /backend/request_route?id=...`. The response is an ordered array containing the pickup, intermediate points, and destination. [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx) uses the first and last elements as the endpoints and the middle elements as waypoints. [amazonLocation.ts](src/amazonLocation.ts) resolves addresses and asks AWS to calculate the driving geometry. [AwsRouteMap.tsx](src/AwsRouteMap.tsx) displays the result. The route is read-only in the frontend. The backend currently returns only the pickup and destination. Its intermediate-point function is ready for future routing logic.
-- **Ongoing shelter requests** are fetched separately on mount and refreshed on the same 30-second schedule. Adding, deleting, or completing a request triggers an immediate refresh. Ongoing counts are requested quantities. The list includes open and assigned requests and excludes completed ones.
-- **Collection deliveries** refresh every 30 seconds. The oldest request at the selected store is ongoing. Amazon Location calculates the driving distance from the store address to the shelter address saved with the request. When the receiving shelter confirms receipt, the backend removes the delivery from the store queue and advances the next request.
+- **Ongoing shelter requests** are fetched separately on mount and refreshed on the same 30-second schedule. Adding, deleting, or completing a request triggers an immediate refresh. Ongoing counts are requested quantities. The list includes open and assigned requests. The Pending requests section shows saved requests with the backend status `pending` and refreshes every 30 seconds. Pending requests are waiting for stock. Automatic pending classification is reserved for the future stock-checking workflow.
+- **Collection deliveries** refresh every 30 seconds. The oldest request at the selected store is ongoing. Amazon Location calculates the driving distance from the store address to the shelter address saved with the request. Ongoing and upcoming requests reserve inventory. The available quantity is physical stock minus all reserved units, with a minimum of zero. Canceling releases stock. Confirming receipt deducts physical stock and advances the queue.
 - **Profile details** belong in the backend database, keyed to the signed-in account. Volunteer profiles contain the person's name, phone, and description. Shelter profiles contain the facility name, location, phone, and description. The frontend saves profile edits through the relevant PUT endpoint and uses the profile returned by the backend.
 
 ## Signed-in profile cache
@@ -52,10 +52,10 @@ The browser sends JSON for writes with a body. Sign-in sets an HTTP-only session
 | `GET /backend/collection_stores` | Shelter Coordinator | No body | `{ collectionId: string, storeName: string, location: string }[]` | [CoordinatorDashboard.tsx](src/CoordinatorDashboard.tsx) |
 | `GET /backend/collection_deliveries` | Owning Collection Coordinator | No body | `{ collectionId: string, origin: Facility, current: CollectionDelivery \| null, upcoming: CollectionDelivery[] }` | [CollectionDeliveries.tsx](src/CollectionDeliveries.tsx) |
 | `GET /backend/inventory` | Collection Coordinator | No body | `{ collectionId: string, items: InventoryItem[] }` | [CollectionDashboard.tsx](src/CollectionDashboard.tsx) |
-| `PUT /backend/inventory` | Collection Coordinator | `InventoryItem`, with a nonnegative whole quantity | Saved `InventoryItem` | [CollectionDashboard.tsx](src/CollectionDashboard.tsx) |
+| `PUT /backend/inventory` | Collection Coordinator | `{ supply: string, quantity: number }` with the physical stock quantity | Saved `InventoryItem` | [CollectionDashboard.tsx](src/CollectionDashboard.tsx) |
 | `DELETE /backend/inventory?supply=Blankets` | Collection Coordinator | Supply name query parameter | `{ ok: true }` | [CollectionDashboard.tsx](src/CollectionDashboard.tsx) |
 | `GET /backend/volunteer_requests` | Volunteer | No body | `{ current: CurrentDelivery \| null, upcoming: Delivery[], completed: Delivery[] }` | [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx) |
-| `POST /backend/complete_delivery` | Volunteer assigned to the delivery | `{ id: string }` for the current delivery | Updated delivery lists. The first upcoming delivery becomes current, or current is null if the queue is empty. | [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx) |
+| `POST /backend/complete_delivery` | Volunteer assigned to the delivery | `{ id: string }` for the current delivery | Updated delivery lists. The first upcoming delivery becomes current, or current is null if the queue is empty. Linked shelter and collection records are updated in the same transaction. | [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx) |
 | `GET /backend/volunteer_request?id=<delivery-id>` | Volunteer | `id` query string | `CurrentDelivery & { status: "current" \| "upcoming" \| "completed" }` | [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx) |
 | `GET /backend/request_route?id=<delivery-id>` | Volunteer | `id` query string | Ordered `RoutePoint[]` from pickup to shelter | [VolunteerDashboard.tsx](src/VolunteerDashboard.tsx) |
 | `GET /backend/saved_requests` | Coordinator | No body | `SupplyRequest[]` belonging to this account | [CoordinatorDashboard.tsx](src/CoordinatorDashboard.tsx) |
@@ -81,9 +81,9 @@ type RoutePoint = { position: string; label: string } // An address, place name,
 type Facility = { name: string; location: string }
 type CollectionDelivery = { id: string; shelter: Facility; items: RequestItem[] }
 type CollectionProfile = { collectionId: string; storeName: string; coordinatorName: string; location: string; phone: string; description: string }
-type InventoryItem = { supply: string; quantity: number }
+type InventoryItem = { supply: string; quantity: number; reserved: number; available: number }
 type RequestItem = { supply: string; quantity: number }
-type SupplyRequest = { id: string; items: RequestItem[]; status: 'open' | 'assigned' | 'completed' }
+type SupplyRequest = { id: string; items: RequestItem[]; status: 'open' | 'pending' | 'assigned' | 'completed' }
 ```
 
 `itemCount` is a decimal string so that totals remain exact even across several large quantities. The route endpoint returns the points in travel order. For now the array always contains the pickup address and the shelter address.
