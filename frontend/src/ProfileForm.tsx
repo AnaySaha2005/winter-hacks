@@ -1,5 +1,6 @@
 import { useState, type ChangeEvent, type FormEvent } from 'react'
 import type { Session } from './api'
+import DetailList from './DetailList'
 import { requestAccountProfile, type AccountProfile, type CollectionProfile, type ShelterProfile, type VolunteerProfile } from './profileCache'
 
 type Field<T> = { key: Extract<keyof T, string>; label: string; max: number; required?: boolean; type?: 'tel' | 'textarea'; autoComplete?: string }
@@ -12,7 +13,7 @@ const personalFields: Field<VolunteerProfile>[] = [
 
 const shelterFields: Field<ShelterProfile>[] = [
   { key: 'shelterName', label: 'Shelter name', max: 100, required: true, autoComplete: 'organization' },
-  { key: 'location', label: 'Shelter location', max: 250, required: true, autoComplete: 'street-address' },
+  { key: 'location', label: 'Shelter address', max: 250, required: true, autoComplete: 'street-address' },
   { key: 'phone', label: 'Shelter phone number', type: 'tel', max: 40, autoComplete: 'tel' },
   { key: 'description', label: 'Shelter description', type: 'textarea', max: 1000 },
 ]
@@ -20,7 +21,7 @@ const shelterFields: Field<ShelterProfile>[] = [
 const collectionFields: Field<CollectionProfile>[] = [
   { key: 'storeName', label: 'Collection store name', max: 100, required: true, autoComplete: 'organization' },
   { key: 'coordinatorName', label: 'Coordinator name', max: 100, required: true, autoComplete: 'name' },
-  { key: 'location', label: 'Store location', max: 250, required: true, autoComplete: 'street-address' },
+  { key: 'location', label: 'Store address', max: 250, required: true, autoComplete: 'street-address' },
   { key: 'phone', label: 'Phone number', type: 'tel', max: 40, autoComplete: 'tel' },
   { key: 'description', label: 'Description', type: 'textarea', max: 1000 },
 ]
@@ -36,18 +37,21 @@ type ProfileFormProps = {
 export function ProfileForm({ details, ...props }: ProfileFormProps) {
   if (!details) return props.error ? <p role="alert">{props.error}</p> : <p role="status">Loading details…</p>
 
-  if ('collectionId' in details) {
-    return (
-      <>
-        <p>Collection ID <code className="collection-id">{details.collectionId}</code></p>
-        <DetailsForm {...props} details={details} fields={collectionFields} />
-      </>
-    )
-  }
-
-  return 'shelterName' in details
-    ? <DetailsForm {...props} details={details} fields={shelterFields} />
-    : <DetailsForm {...props} details={details} fields={personalFields} />
+  return (
+    <>
+      <div className="dash-facts">
+        <DetailList items={[
+          { label: 'Email', value: props.session.email },
+          ...('collectionId' in details ? [{ label: 'Collection ID', value: <code className="collection-id">{details.collectionId}</code> }] : []),
+        ]} />
+      </div>
+      {'collectionId' in details
+        ? <DetailsForm {...props} details={details} fields={collectionFields} />
+        : 'shelterName' in details
+          ? <DetailsForm {...props} details={details} fields={shelterFields} />
+          : <DetailsForm {...props} details={details} fields={personalFields} />}
+    </>
+  )
 }
 
 function DetailsForm<T extends AccountProfile>({ session, details, loading, error, onSaved, fields }: Omit<ProfileFormProps, 'details'> & {

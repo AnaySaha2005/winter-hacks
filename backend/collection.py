@@ -77,7 +77,10 @@ def list_collection_stores(account: Account, store: StoreDependency):
 def collection_deliveries(account: Account, store: StoreDependency):
     collection = owned_collection(account, store)
     deliveries = [
-        {"id": item["id"], "shelter": item["shelter"], "items": item["items"]}
+        {
+            "id": item["id"], "shelter": item["shelter"], "items": item["items"],
+            "distanceKm": int(item["road_distance_meters"]) / 1000 if "road_distance_meters" in item else None,
+        }
         for item in collection_queue(store, collection["collection_id"])
     ]
     return {

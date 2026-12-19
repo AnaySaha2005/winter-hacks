@@ -2,28 +2,44 @@ from decimal import Decimal
 from time import time_ns
 from uuid import uuid4
 from hashlib import sha256
+from unittest.mock import Mock
 
 import boto3
+from botocore.exceptions import ClientError
+from botocore.stub import Stubber
 from fastapi.testclient import TestClient
 from moto import mock_aws
 import pytest
 
 from backend.config import Settings
 from backend.main import create_app
+from backend.matching import assign_request, match_request
+from backend.models import RoutePoint
+from backend.request_queue import OUTBOX, RETRY_COOLDOWN_NS, RequestJob, publish_requests
+from backend.road_distance import RoadDistances
+from backend.worker import process_message
+from database.collections import collection_item, collection_queue
 from database.demo import DEMO_PASSWORD, DEMO_ROLES, seed_demo
 from database.reset_cloud_demo import CLOUD_DEMO_PASSWORD, replace_records, replacement_records, scan_tables
 from database.setup import create_tables
-from database.store import Store, account_key, get_store
+from database.store import Store, account_key, encode, get_store
 
 ORIGIN = "http://localhost:5173"
 PASSWORD = "test-only-strong-password"
+QUEUE_NAME = "shelter-requests-test"
 
 
 @pytest.fixture
-def clients():
+def clients(monkeypatch):
+    async def manual_publisher(_store, _sqs, _queue_url, stop):
+        await stop.wait()
+
+    monkeypatch.setattr("backend.main.run_publisher", manual_publisher)
     with mock_aws():
         client = boto3.client("dynamodb", region_name="us-east-1")
-        settings = Settings("us-east-1", "winter-hacks-test", "http://localhost:8000", (ORIGIN,))
+        sqs = boto3.client("sqs", region_name="us-east-1")
+        queue_url = sqs.create_queue(QueueName=QUEUE_NAME)["QueueUrl"]
+        settings = Settings("us-east-1", "winter-hacks-test", "http://localhost:8000", (ORIGIN,), sqs_queue_url=queue_url)
         store = Store(client, settings.table)
         create_tables(store, local=False)
         app = create_app(settings)
@@ -96,9 +112,12 @@ def test_shelter_requests_and_existing_volunteer_deliveries(clients):
     assert coordinator.get("/backend/shelter_profile").json() == shelter
 
     def add(quantity):
-        response = coordinator.post("/backend/add_request", json={"items": [{"supply": "Blankets", "quantity": quantity}]})
-        assert response.status_code == 201
-        return response.json()["id"]
+        request_id = uuid4().hex
+        assert store.create({
+            "pk": account_key("shelter@example.com"), "sk": "REQUEST#" + request_id, "id": request_id,
+            "items": [{"supply": "Blankets", "quantity": quantity}], "status": "open", "created": time_ns(),
+        })
+        return request_id
 
     def seed_existing_delivery(request_id):
         coordinator_key = account_key("shelter@example.com")
@@ -176,40 +195,49 @@ def test_collection_queue_advances_after_volunteer_completion(clients, previousl
 
     def add(quantity):
         response = shelter.post("/backend/add_request", json={
-            "collectionId": collection_id,
             "items": [{"supply": "Gloves", "quantity": quantity}, {"supply": "Blankets", "quantity": 1}],
         })
-        assert response.status_code == 201, response.text
-        return response.json()["id"]
+        assert response.status_code == 202, response.text
+        request_id = response.json()["id"]
+        match_request(store, RequestJob(requestId=request_id, shelterKey=account_key("shelter@example.com")), lambda _: 3100)
+        return request_id
 
-    second, removed = add(3), add(1)
+    second = add(3)
     first = shelter.get("/backend/saved_requests").json()[0]["id"]
     queue = collection.get("/backend/collection_deliveries").json()
     assert queue["origin"] == {"name": "Winter Donation Centre", "location": "789 Yonge St, Toronto, ON"}
     assert queue["current"]["id"] == first
     assert queue["current"]["shelter"] == {"name": "Downtown Demo Shelter", "location": "100 Queen St W, Toronto, ON"}
-    assert [item["id"] for item in queue["upcoming"]] == [second, removed]
+    assert [item["id"] for item in queue["upcoming"]] == [second]
+    assert [item["id"] for item in volunteer.get("/backend/volunteer_requests").json()["upcoming"]] == [second]
+    assert volunteer.get("/backend/volunteer_request", params={"id": second}).json()["status"] == "upcoming"
     assert queue["upcoming"][0]["items"] == [
         {"supply": "Gloves", "quantity": 3}, {"supply": "Blankets", "quantity": 1},
     ]
-    assert inventory("Gloves") == {"supply": "Gloves", "quantity": 48, "reserved": 4, "available": 44}
-    assert inventory("Blankets") == {"supply": "Blankets", "quantity": 25, "reserved": 7, "available": 18}
-
-    overbooked = shelter.post("/backend/add_request", json={
-        "collectionId": collection_id, "items": [{"supply": "Gloves", "quantity": 45}],
-    })
-    assert overbooked.status_code == 409, overbooked.text
-    assert [item["id"] for item in shelter.get("/backend/saved_requests").json()] == [first, second, removed]
-    assert collection.put("/backend/inventory", json={"supply": "Gloves", "quantity": 3}).status_code == 409
-    assert collection.delete("/backend/inventory", params={"supply": "Gloves"}).status_code == 409
-    assert shelter.delete("/backend/remove_request", params={"id": removed}).status_code == 200
-    assert store.get("COLLECTION#" + collection_id, "REQUEST#" + removed) is None
     assert inventory("Gloves") == {"supply": "Gloves", "quantity": 48, "reserved": 3, "available": 45}
     assert inventory("Blankets") == {"supply": "Blankets", "quantity": 25, "reserved": 6, "available": 19}
 
-    assert shelter.post("/backend/complete_shelter_delivery", json={"id": second}).status_code == 409
-    assert collection.post("/backend/complete_shelter_delivery", json={"id": first}).status_code == 403
+    overbooked = shelter.post("/backend/add_request", json={
+        "items": [{"supply": "Gloves", "quantity": 46}],
+    })
+    assert overbooked.status_code == 202, overbooked.text
+    unmatched_id = overbooked.json()["id"]
+    match_request(store, RequestJob(requestId=unmatched_id, shelterKey=account_key("shelter@example.com")), lambda _: 3100)
+    unmatched = shelter.get("/backend/saved_requests").json()[-1]
+    assert unmatched.pop("retryAt") == overbooked.json()["retryAt"]
+    assert unmatched == {
+        "id": unmatched_id, "status": "pending", "pendingReason": "insufficient_stock",
+        "items": [{"supply": "Gloves", "quantity": 46}],
+    }
+    assert collection.put("/backend/inventory", json={"supply": "Gloves", "quantity": 2}).status_code == 409
+    assert collection.delete("/backend/inventory", params={"supply": "Gloves"}).status_code == 409
+    assert shelter.delete("/backend/remove_request", params={"id": second}).status_code == 409
+
     delivery_id = volunteer.get("/backend/volunteer_requests").json()["current"]["id"]
+    assert shelter.post("/backend/complete_shelter_delivery", json={"id": first}).status_code == 404
+    assert shelter.post("/backend/complete_delivery", json={"id": delivery_id}).status_code == 403
+    assert collection.post("/backend/complete_delivery", json={"id": delivery_id}).status_code == 403
+    assert volunteer.post("/backend/complete_delivery", json={"id": second}).status_code == 409
     if previously_completed:
         store.update(account_key("volunteer@example.com"), "DELIVERY#" + delivery_id, {"status": "completed"})
         assert collection.get("/backend/collection_deliveries").json()["current"]["id"] == first
@@ -217,24 +245,27 @@ def test_collection_queue_advances_after_volunteer_completion(clients, previousl
     volunteer_completed = volunteer.post("/backend/complete_delivery", json={"id": delivery_id})
     assert volunteer_completed.status_code == 200, volunteer_completed.text
     assert volunteer_completed.json()["completed"][0]["id"] == delivery_id
+    assert volunteer_completed.json()["current"]["id"] == second
     assert collection.get("/backend/collection_deliveries").json()["current"]["id"] == second
     assert shelter.get("/backend/saved_requests").json()[0]["status"] == "completed"
     assert volunteer.post("/backend/complete_delivery", json={"id": delivery_id}).json() == volunteer_completed.json()
 
-    completed = shelter.post("/backend/complete_shelter_delivery", json={"id": first})
-    assert completed.status_code == 200, completed.text
-    assert completed.json()["status"] == "completed"
-    assert shelter.post("/backend/complete_shelter_delivery", json={"id": first}).json() == completed.json()
     assert store.get("COLLECTION#" + collection_id, "REQUEST#" + first) is None
     assert inventory("Blankets") == {"supply": "Blankets", "quantity": 20, "reserved": 1, "available": 19}
     queue = collection.get("/backend/collection_deliveries").json()
     assert queue["current"]["id"] == second
     assert queue["upcoming"] == []
     assert shelter.get("/backend/ongoing_requests").json()["requests"] == [
-        {"id": second, "itemCount": "4", "deliveryStatus": "ongoing"},
+        {"id": second, "itemCount": "4", "deliveryStatus": "ongoing", "collectionStore": "Winter Donation Centre"},
     ]
-    assert shelter.post("/backend/complete_shelter_delivery", json={"id": second}).status_code == 200
+    completed = volunteer.post("/backend/complete_delivery", json={"id": second})
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["current"] is None
+    assert not shelter.get("/backend/ongoing_requests").json()["requests"]
+    assert next(item for item in shelter.get("/backend/saved_requests").json() if item["id"] == second)["status"] == "completed"
     assert collection.get("/backend/collection_deliveries").json()["current"] is None
+    assert volunteer.get("/backend/volunteer_requests").json()["current"] is None
+    assert volunteer.get("/backend/volunteer_request", params={"id": second}).json()["status"] == "completed"
     assert inventory("Gloves") == {"supply": "Gloves", "quantity": 45, "reserved": 0, "available": 45}
     assert inventory("Blankets") == {"supply": "Blankets", "quantity": 19, "reserved": 0, "available": 19}
 
@@ -256,14 +287,205 @@ def test_pending_shelter_request_stays_out_of_delivery_queue(clients):
     })
 
     saved = shelter.get("/backend/saved_requests").json()
-    assert {"id": request_id, "items": items, "status": "pending"} in saved
+    pending = next(item for item in saved if item["id"] == request_id)
+    assert isinstance(pending.pop("retryAt"), int)
+    assert pending == {"id": request_id, "items": items, "status": "pending"}
     ongoing = shelter.get("/backend/ongoing_requests").json()["requests"]
     assert all(item["id"] != request_id for item in ongoing)
-    assert shelter.post("/backend/complete_shelter_delivery", json={"id": request_id}).status_code == 409
     assert collection.get("/backend/collection_deliveries").json() == queue_before
     assert collection.get("/backend/inventory").json() == inventory_before
     assert shelter.delete("/backend/remove_request", params={"id": request_id}).status_code == 200
     assert all(item["id"] != request_id for item in shelter.get("/backend/saved_requests").json())
+
+
+def test_sqs_matching_uses_distance_and_rechecks_stock_before_reserving(clients, monkeypatch):
+    shelter, volunteer, other, store = clients
+    signup(shelter, "shelter@example.com", "shelter-coordinator")
+    signup(volunteer, "volunteer@example.com", "volunteer")
+    signup(other, "other@example.com", "volunteer")
+    old_id = uuid4().hex
+    assert store.create({
+        "pk": account_key("other@example.com"), "sk": "DELIVERY#" + old_id,
+        "status": "pending", "created": time_ns(),
+    })
+    assert shelter.put("/backend/shelter_profile", json={
+        "shelterName": "Example Shelter", "location": "Shelter address", "phone": "555", "description": "",
+    }).status_code == 200
+
+    collection_ids = {}
+    for name in ("Nearest", "Next nearest", "Farthest", "Partial stock"):
+        collection = collection_item("store@example.com", {
+            "storeName": name, "coordinatorName": "Example Coordinator", "location": name,
+        })
+        collection_id = collection["collection_id"]
+        collection_ids[name] = collection_id
+        store.client.put_item(TableName=store.collections_table, Item=encode(collection))
+        stock = [("Blankets", 4), ("Gloves", 4)] if name != "Partial stock" else [("Gloves", 99)]
+        for supply, quantity in stock:
+            store.client.put_item(TableName=store.inventory_table, Item=encode({
+                "collection_id": collection_id, "supply": supply, "quantity": quantity,
+            }))
+
+    request = shelter.post("/backend/add_request", json={"items": [
+        {"supply": "Blankets", "quantity": 2}, {"supply": "Gloves", "quantity": 2},
+    ]})
+    assert request.status_code == 202, request.text
+    request_id = request.json()["id"]
+    assert request.json()["pendingReason"] == "queued"
+    assert not shelter.get("/backend/ongoing_requests").json()["requests"]
+
+    sqs = boto3.client("sqs", region_name="us-east-1")
+    sqs_url = sqs.get_queue_url(QueueName=QUEUE_NAME)["QueueUrl"]
+    failure = ClientError({"Error": {"Code": "ServiceUnavailable", "Message": "Retry"}}, "SendMessage")
+    publish_requests(store, Mock(send_message=Mock(side_effect=failure)), sqs_url)
+    assert store.get(OUTBOX, "REQUEST#" + request_id)
+    publish_requests(store, sqs, sqs_url)
+    assert not store.get(OUTBOX, "REQUEST#" + request_id)
+    message = sqs.receive_message(QueueUrl=sqs_url)["Messages"][0]
+    job = RequestJob.model_validate_json(message["Body"])
+
+    measured = []
+    def measure(points):
+        assert points[-1].position == "Shelter address"
+        source = points[0].position
+        measured.append(source)
+        return {"Nearest": 1200, "Next nearest": 1900, "Farthest": 2500}[source]
+
+    attempts = []
+    def consume_stock_then_reserve(storage, item, candidate, assigned_volunteer):
+        name = candidate.facility["storeName"]
+        attempts.append(name)
+        if name == "Nearest":
+            storage.client.put_item(TableName=storage.inventory_table, Item=encode({
+                "collection_id": collection_ids[name], "supply": "Blankets", "quantity": 0,
+            }))
+        return assign_request(storage, item, candidate, assigned_volunteer)
+
+    monkeypatch.setattr("backend.matching.assign_request", consume_stock_then_reserve)
+    process_message(store, sqs, sqs_url, message, measure)
+    assert set(measured) == {"Nearest", "Next nearest", "Farthest"}
+    assert attempts == ["Nearest", "Next nearest"]
+    assert not collection_queue(store, collection_ids["Nearest"])
+    queue = collection_queue(store, collection_ids["Next nearest"])
+    assert [row["id"] for row in queue] == [request_id]
+    assert queue[0]["road_distance_meters"] == 1900
+    current = volunteer.get("/backend/volunteer_requests").json()["current"]
+    assert (current["id"], current["source"], current["distance"]) == (request_id, "Next nearest", 1.9)
+    assert volunteer.get("/backend/request_route", params={"id": request_id}).json() == [
+        {"position": "Next nearest", "label": "Next nearest"},
+        {"position": "Shelter address", "label": "Example Shelter"},
+    ]
+    assert other.get("/backend/volunteer_request", params={"id": request_id}).status_code == 404
+    active = shelter.get("/backend/ongoing_requests").json()["requests"]
+    assert active == [{
+        "id": request_id, "itemCount": "4", "deliveryStatus": "ongoing", "collectionStore": "Next nearest",
+    }]
+
+    sqs.send_message(QueueUrl=sqs_url, MessageBody=job.model_dump_json())
+    duplicate = sqs.receive_message(QueueUrl=sqs_url)["Messages"][0]
+    process_message(store, sqs, sqs_url, duplicate, measure)
+    assert sqs.get_queue_attributes(QueueUrl=sqs_url, AttributeNames=[
+        "ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible",
+    ])["Attributes"] == {"ApproximateNumberOfMessages": "0", "ApproximateNumberOfMessagesNotVisible": "0"}
+    assert [row["id"] for row in collection_queue(store, collection_ids["Next nearest"])] == [request_id]
+    assert [row["id"] for row in store.query(account_key("volunteer@example.com"), "DELIVERY#")] == [request_id]
+    assert attempts == ["Nearest", "Next nearest"]
+
+
+def test_matching_waits_for_a_volunteer_in_the_shelter_account_cohort(clients):
+    shelter, _, _, store = clients
+    assert seed_demo(store)
+    signup(shelter, "regular-shelter@example.com", "shelter-coordinator")
+    assert shelter.put("/backend/shelter_profile", json={
+        "shelterName": "Regular Shelter", "location": "Shelter address", "phone": "555", "description": "",
+    }).status_code == 200
+    response = shelter.post("/backend/add_request", json={"items": [{"supply": "Blankets", "quantity": 1}]})
+    assert response.status_code == 202
+    request_id = response.json()["id"]
+    job = RequestJob(requestId=request_id, shelterKey=account_key("regular-shelter@example.com"))
+
+    match_request(store, job, lambda _: 1800)
+
+    requests = shelter.get("/backend/saved_requests").json()
+    assert requests[0]["pendingReason"] == "no_volunteer"
+    assert shelter.get("/backend/ongoing_requests").json()["requests"] == []
+    assert len(list(store.query(account_key("volunteer@example.com"), "DELIVERY#"))) == 1
+
+
+def test_pending_request_retry_rechecks_inventory_after_three_minutes(clients, monkeypatch):
+    shelter, other, collection, store = clients
+    assert seed_demo(store)
+    for client, email in ((shelter, "shelter@example.com"), (collection, "collection@example.com")):
+        assert client.post("/backend/signin", json={"email": email, "password": DEMO_PASSWORD}).status_code == 200
+    signup(other, "other@example.com", "shelter-coordinator")
+
+    started = time_ns()
+    clock = started
+    monkeypatch.setattr("backend.dashboard.time_ns", lambda: clock)
+    original = shelter.post("/backend/add_request", json={"items": [{"supply": "Gloves", "quantity": 50}]})
+    assert original.status_code == 202, original.text
+    body = {"id": original.json()["id"]}
+    request_id = body["id"]
+    owner = account_key("shelter@example.com")
+    first_job = RequestJob(requestId=request_id, shelterKey=owner)
+    distance = Mock(return_value=3100)
+    match_request(store, first_job, distance)
+    assert shelter.get("/backend/saved_requests").json()[-1]["pendingReason"] == "insufficient_stock"
+    assert other.post("/backend/retry_request", json=body).status_code == 404
+    immediately = shelter.post("/backend/retry_request", json=body)
+    assert immediately.status_code == 429
+    assert immediately.headers["retry-after"] == "180"
+
+    assert collection.put("/backend/inventory", json={"supply": "Gloves", "quantity": 55}).status_code == 200
+    clock = started + RETRY_COOLDOWN_NS - 1_000_000_000
+    almost = shelter.post("/backend/retry_request", json=body)
+    assert almost.status_code == 429 and almost.headers["retry-after"] == "1"
+
+    clock = started + RETRY_COOLDOWN_NS
+    accepted = shelter.post("/backend/retry_request", json=body)
+    assert accepted.status_code == 202, accepted.text
+    assert accepted.json()["id"] == request_id
+    assert accepted.json()["pendingReason"] == "queued"
+    assert accepted.json()["retryAt"] - original.json()["retryAt"] == 180_000
+    assert shelter.post("/backend/retry_request", json=body).status_code == 429
+    assert [item["sk"] for item in store.query(OUTBOX, "REQUEST#")] == [first_job.request_key + "#1"]
+    assert len(shelter.get("/backend/saved_requests").json()) == 2
+
+    match_request(store, first_job, distance)
+    distance.assert_not_called()
+    assert store.get(owner, first_job.request_key)["match_state"] == "queued"
+
+    sqs = boto3.client("sqs", region_name="us-east-1")
+    url = sqs.get_queue_url(QueueName=QUEUE_NAME)["QueueUrl"]
+    publish_requests(store, sqs, url)
+    message = sqs.receive_message(QueueUrl=url)["Messages"][0]
+    assert RequestJob.model_validate_json(message["Body"]).attempt == 1
+    process_message(store, sqs, url, message, distance)
+    assert not list(store.query(OUTBOX, "REQUEST#"))
+    assert collection.get("/backend/collection_deliveries").json()["upcoming"][0]["id"] == request_id
+    assert shelter.post("/backend/retry_request", json=body).status_code == 409
+
+
+def test_road_distance_uses_ordered_waypoints():
+    with mock_aws():
+        distance = RoadDistances("us-east-1")
+        with Stubber(distance.routes) as routes:
+            routes.add_response("calculate_routes", {
+                "LegGeometryFormat": "FlexiblePolyline", "Notices": [], "PricingBucket": "Core",
+                "Routes": [{
+                    "Legs": [], "MajorRoadLabels": [], "Summary": {"Distance": 6300},
+                }],
+            }, {
+                "Origin": [-79.4, 43.7], "Destination": [-79.5, 43.6], "TravelMode": "Car",
+                "OptimizeRoutingFor": "ShortestRoute", "LegAdditionalFeatures": ["Summary"],
+                "Waypoints": [{"Position": [-79.45, 43.75], "PassThrough": True}],
+            })
+            assert distance.measure([
+                RoutePoint(position="43.7, -79.4", label="Pickup"),
+                RoutePoint(position="43.75, -79.45", label="Checkpoint"),
+                RoutePoint(position="43.6, -79.5", label="Shelter"),
+            ]) == 6300
+            routes.assert_no_pending_responses()
 
 
 def test_allowed_origin_and_validation(clients):

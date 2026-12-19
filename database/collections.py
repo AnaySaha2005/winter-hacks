@@ -73,7 +73,8 @@ def inventory_change(
 
 def collection_directory(store: Store) -> list[dict[str, Any]]:
     pages = store.client.get_paginator("scan").paginate(
-        TableName=store.collections_table, ProjectionExpression="collection_id, store_name, #location",
+        TableName=store.collections_table, ConsistentRead=True,
+        ProjectionExpression="collection_id, store_name, #location",
         ExpressionAttributeNames={"#location": "location"},
     )
     stores = [decode(item) for page in pages for item in page.get("Items", [])]

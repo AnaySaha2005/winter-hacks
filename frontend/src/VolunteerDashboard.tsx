@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { calculateDeliveryRoute, locationConfig, type DeliveryRoute } from './amazonLocation'
+import DetailList from './DetailList'
 
 import { api, dashboardRefreshMs, useServerData } from './api'
 
@@ -9,10 +10,11 @@ type Delivery = {
   id: string
   distance: number
   source: string
+  pickupAddress: string
   shelter: { name: string; location: string }
 }
 
-type CurrentDelivery = Delivery & { pickupAddress: string; items: { supply: string; quantity: number }[] }
+type CurrentDelivery = Delivery & { items: { supply: string; quantity: number }[] }
 type DeliveryDetails = CurrentDelivery & { status: 'current' | 'upcoming' | 'completed' }
 type Deliveries = { current: CurrentDelivery | null; upcoming: Delivery[]; completed: Delivery[] }
 
@@ -20,11 +22,13 @@ export const requestPathPrefix = '/dashboard/requests/'
 
 function DeliveryStops({ delivery }: { delivery: Delivery }) {
   return (
-    <dl className="delivery-stops">
-      <div><dt>Distance</dt><dd>{delivery.distance} km</dd></div>
-      <div><dt>Source (pickup)</dt><dd>{delivery.source}</dd></div>
-      <div><dt>Destination</dt><dd>{delivery.shelter.name}<span>{delivery.shelter.location}</span></dd></div>
-    </dl>
+    <DetailList wide items={[
+      { label: 'Collection site', value: delivery.source },
+      { label: 'Pickup address', value: delivery.pickupAddress },
+      { label: 'Shelter', value: delivery.shelter.name },
+      { label: 'Shelter address', value: delivery.shelter.location },
+      { label: 'Estimated driving distance', value: delivery.distance + ' km' },
+    ]} />
   )
 }
 
@@ -32,7 +36,7 @@ function DeliveryRequestLink({ delivery }: { delivery: Delivery }) {
   return (
     <a className="delivery-card delivery-request-link" href={requestPathPrefix + encodeURIComponent(delivery.id)}>
       <div className="delivery-card-header">
-        <h3>{delivery.id}</h3>
+        <h3>Request ID: {delivery.id}</h3>
         <span>View request <span aria-hidden="true">→</span></span>
       </div>
       <DeliveryStops delivery={delivery} />
@@ -170,20 +174,22 @@ function VolunteerRouteDetails({ delivery, points, pointsError }: {
   return (
     <div className="dashboard">
       <a className="back-to-dashboard" href="/dashboard">← Back to dashboard</a>
-      <h1>Request {delivery.id}</h1>
+      <h1>Delivery request</h1>
       <section className="page-card dashboard-card ongoing-requests" aria-labelledby="delivery-info-heading">
         <h2 id="delivery-info-heading">Delivery information</h2>
-        <dl className="delivery-stops">
-          <div><dt>Default route distance</dt><dd>About {delivery.distance} km</dd></div>
-          <div><dt>Source (pickup)</dt><dd>{delivery.source}<span>{delivery.pickupAddress}</span></dd></div>
-          <div><dt>Destination</dt><dd>{delivery.shelter.name}<span>{delivery.shelter.location}</span></dd></div>
-        </dl>
+        <div className="dash-facts">
+          <DetailList wide items={[
+            { label: 'Request ID', value: delivery.id },
+            { label: 'Status', value: { current: 'Ongoing', upcoming: 'Upcoming', completed: 'Completed' }[delivery.status] },
+          ]} />
+        </div>
+        <DeliveryStops delivery={delivery} />
         {delivery.items.length > 0 && (
           <>
             <h3 className="route-stops-heading">Supplies</h3>
-            <ul className="route-stops">
-              {delivery.items.map(({ supply, quantity }) => <li key={supply}>{supply} · {quantity}</li>)}
-            </ul>
+            <DetailList wide items={delivery.items.map(({ supply, quantity }) => ({
+              label: supply, value: quantity.toLocaleString(),
+            }))} />
           </>
         )}
         {delivery.status === 'current' && (
@@ -197,7 +203,10 @@ function VolunteerRouteDetails({ delivery, points, pointsError }: {
             <h3 className="route-stops-heading">Intermediate points</h3>
             <ol className="route-stops">
               {waypoints.map(({ label, position }, index) => (
-                <li key={index}>{label || position}</li>
+                <li key={index}><DetailList items={[
+                  ...(label && label !== position ? [{ label: 'Checkpoint', value: label }] : []),
+                  { label: 'Address or coordinates', value: position },
+                ]} /></li>
               ))}
             </ol>
           </>

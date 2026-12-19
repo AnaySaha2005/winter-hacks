@@ -34,14 +34,14 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     })
   } catch (error) {
     if (options.signal?.aborted) throw error
-    throw new Error('Could not connect to the myapp server.')
+    throw new Error('Could not connect to the HelpingWheel server.')
   }
   if (response.status === 401 && !['/signin', '/signup', '/session'].includes(path)) {
     window.dispatchEvent(new Event(sessionExpiredEvent))
   }
   const data = await response.json().catch(() => null)
   if (!response.ok) throw new ApiError(response.status, data?.error ?? 'The server could not complete the request.')
-  if (data === null) throw new Error('The myapp server returned an unexpected response.')
+  if (data === null) throw new Error('The HelpingWheel server returned an unexpected response.')
   return data
 }
 

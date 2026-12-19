@@ -1,14 +1,21 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { api, dashboardRefreshMs, useServerData } from './api'
+import DetailList from './DetailList'
 
 import { supplies, type Supply } from './supplies'
 
 type RequestItem = { supply: Supply; quantity: number }
-type SupplyRequest = { id: string; items: RequestItem[]; status: 'open' | 'pending' | 'assigned' | 'completed' }
-type CollectionStore = { collectionId: string; storeName: string; location: string }
+type PendingReason = 'queued' | 'insufficient_stock' | 'no_road_route' | 'no_volunteer'
+type SupplyRequest = {
+  id: string
+  items: RequestItem[]
+  status: 'open' | 'pending' | 'assigned' | 'completed'
+  pendingReason?: PendingReason
+  retryAt?: number
+}
 type OngoingRequests = {
   shelter: { shelterName: string; location: string } | null
-  requests: { id: string; itemCount: string; deliveryStatus: 'ongoing' | 'upcoming' | null }[]
+  requests: { id: string; itemCount: string; deliveryStatus: 'ongoing' | 'upcoming' | null; collectionStore?: string }[]
 }
 
 function isRequestItem(value: unknown): value is RequestItem {
@@ -26,38 +33,63 @@ function requestLabel(id: string) {
 
 
 const requestStatusLabels = {
-  open: 'Open',
+  open: 'Scheduled',
   pending: 'Waiting for stock',
   assigned: 'Assigned',
   completed: 'Completed',
 }
 
-function RequestList({ requests, busy, onDelete }: {
+const pendingLabels: Record<PendingReason, string> = {
+  queued: 'Finding a collection store…',
+  insufficient_stock: 'Waiting for stock',
+  no_road_route: 'No driving route found',
+  no_volunteer: 'Waiting for a volunteer',
+}
+
+function RequestList({ requests, busy, onDelete, onRetry }: {
   requests: SupplyRequest[]
   busy: boolean
   onDelete: (id: string) => void
+  onRetry?: (id: string) => void
 }) {
+  const [now, setNow] = useState(Date.now)
+  const hasCoolingDown = requests.some(({ retryAt }) => retryAt !== undefined && retryAt > now)
+
+  useEffect(() => {
+    if (!hasCoolingDown) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [hasCoolingDown])
+
   return (
     <ol className="request-list">
-      {requests.map(({ id, items, status }) => (
-        <li key={id}>
-          <div className="saved-request-header">
-            <h3>Request {requestLabel(id)}</h3>
-            <button className="button secondary delete-request" type="button"
-              aria-label={'Delete request ' + requestLabel(id)} disabled={busy || status === 'assigned'}
-              onClick={() => onDelete(id)}>Delete</button>
-          </div>
-          <dl>
-            {items.map(({ supply, quantity }) => (
-              <div key={supply}>
-                <dt>{supply}</dt>
-                <dd>{quantity.toLocaleString()}</dd>
+      {requests.map(({ id, items, status, pendingReason, retryAt }) => {
+        const seconds = Math.max(0, Math.ceil(((retryAt ?? now) - now) / 1000))
+        const remaining = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
+        return (
+          <li key={id}>
+            <div className="saved-request-header">
+              <h3>Request ID: {requestLabel(id)}</h3>
+              <div className="saved-request-actions">
+                {onRetry && retryAt !== undefined && (
+                  <button className="button secondary" type="button" disabled={busy || seconds > 0}
+                    onClick={() => onRetry(id)}>{seconds > 0 ? 'Retry in ' + remaining : 'Retry'}</button>
+                )}
+                <button className="button secondary delete-request" type="button"
+                  aria-label={'Delete request ' + requestLabel(id)} disabled={busy || status === 'assigned'}
+                  onClick={() => onDelete(id)}>Delete</button>
               </div>
-            ))}
-          </dl>
-          <p className="supply-request-status">{requestStatusLabels[status]}</p>
-        </li>
-      ))}
+            </div>
+            <DetailList items={[
+              { label: 'Status', value: status === 'pending' && pendingReason ? pendingLabels[pendingReason] : requestStatusLabels[status] },
+            ]} />
+            <div className="supply-details">
+              <h4>Requested supplies</h4>
+              <DetailList wide items={items.map(({ supply, quantity }) => ({ label: supply, value: quantity.toLocaleString() }))} />
+            </div>
+          </li>
+        )
+      })}
     </ol>
   )
 }
@@ -66,10 +98,7 @@ export default function CoordinatorDashboard() {
   const [quantities, setQuantities] = useState<Partial<Record<Supply, string>>>({})
   const { data: requests, setData: setSavedRequests, error, refresh: refreshSaved } = useServerData<SupplyRequest[]>('/saved_requests', dashboardRefreshMs)
   const { data: ongoing, error: ongoingError, refresh: refreshOngoing } = useServerData<OngoingRequests>('/ongoing_requests', dashboardRefreshMs)
-  const { data: stores, error: storesError } = useServerData<CollectionStore[]>('/collection_stores')
-  const [selectedStore, setSelectedStore] = useState('')
-  const collectionId = selectedStore || (stores?.length === 1 ? stores[0].collectionId : '')
-  const [completionStatus, setCompletionStatus] = useState('')
+  const [retryStatus, setRetryStatus] = useState('')
   const [status, setStatus] = useState('')
   const [deleteStatus, setDeleteStatus] = useState('')
   const [busy, setBusy] = useState(false)
@@ -90,7 +119,7 @@ export default function CoordinatorDashboard() {
 
   async function addRequest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!requests || !collectionId || busy) return
+    if (!requests || busy) return
     const entries = supplies.flatMap((supply) => {
       const value = quantities[supply]
       return value === undefined ? [] : [{ supply, quantity: Number(value) }]
@@ -105,13 +134,13 @@ export default function CoordinatorDashboard() {
     try {
       const request = await api<SupplyRequest>('/add_request', {
         method: 'POST',
-        body: JSON.stringify({ items: entries, collectionId }),
+        body: JSON.stringify({ items: entries }),
       })
       setSavedRequests((current) => [...(current ?? []), request])
       refreshSaved()
       refreshOngoing()
       setQuantities({})
-      setStatus('Request saved.')
+      setStatus('Request submitted for matching.')
     } catch (failure) {
       setStatus(failure instanceof Error ? failure.message : 'The request could not be saved.')
     } finally {
@@ -119,23 +148,22 @@ export default function CoordinatorDashboard() {
     }
   }
 
-  async function completeRequest(id: string) {
+  async function retryRequest(id: string) {
     if (busy) return
     setBusy(true)
-    setCompletionStatus('')
+    setRetryStatus('')
     try {
-      const completed = await api<SupplyRequest>('/complete_shelter_delivery', {
+      const updated = await api<SupplyRequest>('/retry_request', {
         method: 'POST',
         body: JSON.stringify({ id }),
       })
-      setSavedRequests((current) => current?.map((request) => request.id === id ? completed : request) ?? null)
+      setSavedRequests((current) => current?.map((request) => request.id === id ? updated : request) ?? null)
+      setRetryStatus('Retry queued for request ' + requestLabel(id) + '.')
+    } catch (failure) {
+      setRetryStatus(failure instanceof Error ? failure.message : 'The request could not be retried.')
+    } finally {
       refreshSaved()
       refreshOngoing()
-      setCompletionStatus('Request ' + requestLabel(id) + ' marked completed.')
-    } catch (failure) {
-      setCompletionStatus(failure instanceof Error ? failure.message : 'The delivery could not be completed.')
-      refreshOngoing()
-    } finally {
       setBusy(false)
     }
   }
@@ -164,54 +192,44 @@ export default function CoordinatorDashboard() {
       <h1>Shelter Coordinator dashboard</h1>
       {error && <p role="alert">{error}</p>}
       <section className="page-card dashboard-card ongoing-requests" aria-labelledby="ongoing-heading">
-        <h2 id="ongoing-heading">Ongoing requests</h2>
-        {ongoing?.shelter && <p><strong>{ongoing.shelter.shelterName}</strong> · {ongoing.shelter.location}</p>}
+        <h2 id="ongoing-heading">Ongoing and upcoming deliveries</h2>
+        {ongoing?.shelter && (
+          <div className="dash-facts">
+            <DetailList wide items={[
+              { label: 'Shelter', value: ongoing.shelter.shelterName },
+              { label: 'Address', value: ongoing.shelter.location },
+            ]} />
+          </div>
+        )}
         {ongoingError ? <p role="alert">{ongoingError}</p> : !ongoing ? (
           <p role="status">Loading ongoing requests…</p>
         ) : ongoing.requests.length === 0 ? <p>No ongoing requests.</p> : (
-          <table className="ongoing-table">
-            <thead>
-              <tr><th scope="col">Request ID</th><th scope="col">Items requested</th><th scope="col">Delivery</th></tr>
-            </thead>
-            <tbody>
-              {ongoing.requests.slice().reverse().map(({ id, itemCount, deliveryStatus }) => (
-                <tr key={id}>
-                  <th scope="row">{requestLabel(id)}</th>
-                  <td>{BigInt(itemCount).toLocaleString()}</td>
-                  <td>{deliveryStatus === 'ongoing' ? (
-                    <button className="button complete-delivery" type="button" disabled={busy}
-                      onClick={() => completeRequest(id)}>Mark completed</button>
-                  ) : deliveryStatus === 'upcoming' ? 'Upcoming' : 'Awaiting delivery'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <ol className="request-list">
+            {ongoing.requests.slice().reverse().map(({ id, itemCount, deliveryStatus, collectionStore }) => (
+              <li key={id}>
+                <DetailList wide items={[
+                  { label: 'Request ID', value: requestLabel(id) },
+                  { label: 'Items requested', value: BigInt(itemCount).toLocaleString() },
+                  ...(collectionStore ? [{ label: 'Collection site', value: collectionStore }] : []),
+                  { label: 'Status', value: deliveryStatus === 'ongoing' ? 'Ongoing' : deliveryStatus === 'upcoming' ? 'Upcoming' : 'Awaiting delivery' },
+                ]} />
+              </li>
+            ))}
+          </ol>
         )}
-        <div className="form-status" role="status">{completionStatus}</div>
       </section>
       <section className="page-card dashboard-card ongoing-requests" aria-labelledby="pending-heading">
         <h2 id="pending-heading">Pending requests</h2>
         {pending.length > 0
-          ? <RequestList requests={pending} busy={busy} onDelete={deleteRequest} />
-          : <p>No requests are waiting for stock.</p>}
+          ? <RequestList requests={pending} busy={busy} onDelete={deleteRequest} onRetry={retryRequest} />
+          : <p>No pending requests.</p>}
+        <div className="form-status" role="status">{retryStatus}</div>
       </section>
       <div className="dashboard-panels">
         <section className="page-card dashboard-card" aria-labelledby="request-heading">
           <h2 id="request-heading">Request winter supplies</h2>
           <p>Select what your shelter needs and enter a quantity for each item.</p>
           <form onSubmit={addRequest}>
-            <label>
-              Collection store
-              <select required value={collectionId} disabled={busy || !stores?.length}
-                onChange={(event) => setSelectedStore(event.target.value)}>
-                <option value="" disabled>Choose a collection store</option>
-                {stores?.map((store) => (
-                  <option key={store.collectionId} value={store.collectionId}>{store.storeName} · {store.location}</option>
-                ))}
-              </select>
-            </label>
-            {storesError && <p role="alert">{storesError}</p>}
-            {stores?.length === 0 && <p>No collection stores are registered yet.</p>}
             <fieldset className="supply-list" disabled={busy}>
               <legend>Winter supplies</legend>
               {supplies.map((supply) => {
@@ -247,7 +265,7 @@ export default function CoordinatorDashboard() {
                 )
               })}
             </fieldset>
-            <button className="button primary supply-submit" type="submit" disabled={!hasSelection || !collectionId || busy}>Add request</button>
+            <button className="button primary supply-submit" type="submit" disabled={!hasSelection || busy}>Add request</button>
             <div className="form-status" role="status">{status}</div>
           </form>
         </section>

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { api, dashboardRefreshMs, useServerData } from './api'
 import CollectionDeliveries from './CollectionDeliveries'
+import DetailList from './DetailList'
 import type { CollectionProfile } from './profileCache'
 import { supplies, type Supply } from './supplies'
 
@@ -71,9 +72,19 @@ export default function CollectionDashboard({ collection }: { collection: Collec
     <div className="dashboard">
       <h1>Collection Coordinator dashboard</h1>
       <section className="page-card dashboard-card ongoing-requests">
-        <h2>{collection?.storeName ?? 'Collection store'}</h2>
-        {collection && <p>{collection.location} · Coordinator {collection.coordinatorName}</p>}
-        {(data || collection) && <p>Collection ID <code className="collection-id">{data?.collectionId ?? collection?.collectionId}</code></p>}
+        <h2>Store details</h2>
+        {(collection || data) && (
+          <div className="dash-facts">
+            <DetailList wide items={[
+              ...(collection ? [
+                { label: 'Collection site', value: collection.storeName },
+                { label: 'Address', value: collection.location },
+                { label: 'Coordinator', value: collection.coordinatorName },
+              ] : []),
+              { label: 'Collection ID', value: <code className="collection-id">{data?.collectionId ?? collection?.collectionId}</code> },
+            ]} />
+          </div>
+        )}
         <a className="button secondary" href="/profile">Edit store details</a>
       </section>
       <CollectionDeliveries />
@@ -103,23 +114,22 @@ export default function CollectionDashboard({ collection }: { collection: Collec
           {error && <p role="alert">{error}</p>}
           {!error && !data && <p role="status">Loading inventory…</p>}
           {data && (data.items.length > 0 ? (
-            <div className="inventory-table-scroll">
-              <table className="ongoing-table inventory-table">
-                <thead><tr><th scope="col">Supply</th><th scope="col">In stock</th><th scope="col">Reserved</th><th scope="col">Available</th><th scope="col">Actions</th></tr></thead>
-                <tbody>
-                  {data.items.map((item) => (
-                    <tr key={item.supply}>
-                      <th scope="row">{item.supply}</th>
-                      <td>{item.quantity.toLocaleString()}</td>
-                      <td>{item.reserved.toLocaleString()}</td>
-                      <td><strong>{item.available.toLocaleString()}</strong></td>
-                      <td><button className="button secondary delete-request" type="button" disabled={busy || item.reserved > 0}
-                        aria-label={'Remove ' + item.supply} onClick={() => removeItem(item.supply)}>Remove</button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ul className="request-list">
+              {data.items.map((item) => (
+                <li key={item.supply}>
+                  <div className="saved-request-header">
+                    <h3>Supply: {item.supply}</h3>
+                    <button className="button secondary delete-request" type="button" disabled={busy || item.reserved > 0}
+                      aria-label={'Remove ' + item.supply} onClick={() => removeItem(item.supply)}>Remove</button>
+                  </div>
+                  <DetailList wide items={[
+                    { label: 'In stock', value: item.quantity.toLocaleString() },
+                    { label: 'Reserved', value: item.reserved.toLocaleString() },
+                    { label: 'Available', value: <strong>{item.available.toLocaleString()}</strong> },
+                  ]} />
+                </li>
+              ))}
+            </ul>
           ) : <p>No inventory items yet.</p>)}
         </section>
       </div>

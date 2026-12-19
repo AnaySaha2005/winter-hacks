@@ -16,6 +16,7 @@ class Settings:
     dynamodb_endpoint: str | None
     origins: tuple[str, ...]
     cloud_demo_enabled: bool = False
+    sqs_queue_url: str | None = None
 
     @property
     def local_demo_allowed(self) -> bool:
@@ -47,10 +48,18 @@ def get_settings() -> Settings:
         if (url.hostname not in LOCAL_HOSTS or url.scheme not in {"http", "https"}
                 or url.path not in {"", "/"} or url.query or url.fragment or url.username or url.password):
             raise ValueError("DYNAMODB_ENDPOINT_URL is only for a local DynamoDB instance.")
+    region = os.getenv("AWS_REGION", "us-east-1")
+    queue_url = os.getenv("SQS_QUEUE_URL", "").strip() or None
+    if queue_url:
+        url = urlsplit(queue_url)
+        if (url.scheme != "https" or url.netloc != f"sqs.{region}.amazonaws.com" or url.query or url.fragment
+                or len(url.path.strip("/").split("/")) != 2):
+            raise ValueError("SQS_QUEUE_URL must be the AWS SQS queue URL in AWS_REGION.")
     return Settings(
-        region=os.getenv("AWS_REGION", "us-east-1"),
+        region=region,
         table=os.getenv("DYNAMODB_TABLE", "winter-hacks"),
         dynamodb_endpoint=endpoint,
         origins=origins,
         cloud_demo_enabled=os.getenv("ENABLE_LOCAL_CLOUD_DEMO", "false").strip().lower() == "true",
+        sqs_queue_url=queue_url,
     )

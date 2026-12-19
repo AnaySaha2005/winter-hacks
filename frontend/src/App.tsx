@@ -1,5 +1,7 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import CoordinatorDashboard from './CoordinatorDashboard'
+import DeliveryScene, { TruckIcon } from './DeliveryScene'
+import DetailList from './DetailList'
 import CollectionDashboard from './CollectionDashboard'
 import { ProfileForm } from './ProfileForm'
 import { accountSession, cacheVerifiedProfile, cacheVerifiedSession, clearAccountCache, requestAccountProfile, type AccountProfile } from './profileCache'
@@ -24,8 +26,8 @@ function Home({ role }: { role: ProfileType | null }) {
   return (
     <section className="hero">
       <div className="hero-copy">
-        <h1>Welcome to <span>myapp.</span></h1>
-        <p>{role ? descriptions[role] : backendEnabled ? 'Create an account to get started, or sign in if you already have one.' : 'Explore how volunteers and shelter coordinators manage winter supply deliveries.'}</p>
+        <h1>HelpingWheel</h1>
+        <p>{role ? descriptions[role] : 'Get winter supplies from collection sites to the shelters that need them.'}</p>
         <div className="actions">
           {role ? (
             <a className="button primary" href="/dashboard">Open dashboard</a>
@@ -37,17 +39,9 @@ function Home({ role }: { role: ProfileType | null }) {
           )}
         </div>
       </div>
-      <div className="hero-art" aria-hidden="true">
-        <div className="orbit orbit-outer" />
-        <div className="orbit orbit-inner" />
-        <div className="art-mark"><BrandMark /></div>
-      </div>
+      <DeliveryScene />
     </section>
   )
-}
-
-function BrandMark() {
-  return <span className="brand-mark" aria-hidden="true">m</span>
 }
 
 function PageCard({ title, description, children }: {
@@ -99,7 +93,7 @@ function AccountPage({ signup, onSignIn }: { signup: boolean; onSignIn?: (sessio
 
   return (
     <PageCard
-      title={signup ? 'Create an account' : 'Sign in to myapp'}
+      title={signup ? 'Create an account' : 'Sign in to HelpingWheel'}
       description={!backendEnabled ? 'The backend is not connected.'
         : !onSignIn ? 'You are already signed in.'
         : signup ? 'Choose a role and create an account with your email and password.'
@@ -130,7 +124,7 @@ function AccountPage({ signup, onSignIn }: { signup: boolean; onSignIn?: (sessio
                 <>
                   <label>Collection store name<input name="storeName" autoComplete="organization" required maxLength={100} disabled={busy} /></label>
                   <label>Coordinator name<input name="coordinatorName" autoComplete="name" required maxLength={100} disabled={busy} /></label>
-                  <label>Store location<input name="location" autoComplete="street-address" required maxLength={250} disabled={busy} /></label>
+                  <label>Store address<input name="location" autoComplete="street-address" required maxLength={250} disabled={busy} /></label>
                 </>
               )}
             </>
@@ -152,31 +146,26 @@ function AccountPage({ signup, onSignIn }: { signup: boolean; onSignIn?: (sessio
 }
 
 function ContactPage() {
-  const [status, setStatus] = useState('')
-
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setStatus('Your message could not be sent. Contact delivery is unavailable.')
-  }
-
+  const email = 'anaysaha2005@gmail.com'
   return (
-    <PageCard title="Contact" description="Have a question or feedback about myapp?">
-      <form onSubmit={handleSubmit}>
-        <label>Name<input name="name" autoComplete="name" required /></label>
-        <label>Email<input name="email" type="email" autoComplete="email" required /></label>
-        <label>Message<textarea name="message" rows={5} required /></label>
-        <button className="button primary" type="submit">Send message</button>
-        <div className="form-status" role="status">{status}</div>
-      </form>
+    <PageCard title="Contact" description="Questions about a delivery, a bug, or a mitten that lost its other half? Email me. I can help with the first two.">
+      <div className="contact-details">
+        <DetailList items={[
+          { label: 'Name', value: 'Anay Saha' },
+          { label: 'Email', value: <a href={'mailto:' + email}>{email}</a> },
+        ]} />
+      </div>
+      <a className="button primary" href={`mailto:${email}?subject=HelpingWheel%20inquiry`}>Email Anay</a>
     </PageCard>
   )
 }
 
 const pages: Record<string, { title: string; content: ReactNode }> = {
+  '/contact': { title: 'Contact | HelpingWheel', content: <ContactPage /> },
   '/about': {
-    title: 'About | myapp',
+    title: 'About | HelpingWheel',
     content: (
-      <PageCard title="About myapp" description="myapp is a new project. This site is where you can find account access and get in touch with feedback or questions.">
+      <PageCard title="About HelpingWheel" description="HelpingWheel connects shelters that need winter supplies with collection sites and volunteers who deliver them.">
         <a className="button primary" href="/contact">Contact</a>
       </PageCard>
     ),
@@ -184,7 +173,7 @@ const pages: Record<string, { title: string; content: ReactNode }> = {
 }
 
 const missingPage = {
-  title: 'Page not found | myapp',
+  title: 'Page not found | HelpingWheel',
   content: (
     <PageCard title="Page not found" description="This page may have moved or the address may be incorrect.">
       <a className="button primary" href="/">Back to home</a>
@@ -199,6 +188,8 @@ export default function App() {
   const session = account?.session ?? null
   const [checkingSession, setCheckingSession] = useState(backendEnabled)
   const [signingOut, setSigningOut] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuButton = useRef<HTMLButtonElement>(null)
   const [notice, setNotice] = useState('')
   const role = session?.role ?? null
   const signedIn = role !== null
@@ -266,6 +257,7 @@ export default function App() {
 
   function signedInSuccessfully(currentSession: Session) {
     window.history.replaceState(null, '', '/dashboard')
+    setMenuOpen(false)
     setNotice('')
     acceptVerifiedSession(currentSession)
   }
@@ -276,6 +268,7 @@ export default function App() {
     try {
       await api('/logout', { method: 'POST' })
       window.history.replaceState(null, '', '/')
+      setMenuOpen(false)
       clearAccountCache()
       setAccount(null)
     } catch {
@@ -286,9 +279,9 @@ export default function App() {
   }
   const requestId = /^\/dashboard\/requests\/([\w-]+)$/.exec(path)?.[1]
   const accountPages = {
-    '/': { title: 'myapp', content: <Home role={role} /> },
+    '/': { title: 'HelpingWheel', content: <Home role={role} /> },
     '/dashboard': {
-      title: 'Dashboard | myapp',
+      title: 'Dashboard | HelpingWheel',
       content: role === 'volunteer' ? <VolunteerDashboard />
         : role === 'shelter-coordinator' ? <CoordinatorDashboard />
         : role === 'collection-coordinator' ? <CollectionDashboard collection={account?.profile && 'collectionId' in account.profile ? account.profile : null} />
@@ -299,9 +292,9 @@ export default function App() {
       ),
     },
     '/profile': {
-      title: 'Profile | myapp',
+      title: 'Profile | HelpingWheel',
       content: role ? (
-        <PageCard title={role === 'shelter-coordinator' ? 'Shelter profile' : role === 'collection-coordinator' ? 'Collection store profile' : 'Your profile'} description={profileTypes[role]}>
+        <PageCard title={role === 'shelter-coordinator' ? 'Shelter profile' : role === 'collection-coordinator' ? 'Collection store profile' : 'Your profile'} description={'Role: ' + profileTypes[role]}>
           {session && (
             <ProfileForm
               session={session}
@@ -323,17 +316,17 @@ export default function App() {
       ),
     },
     '/signup': {
-      title: 'Sign up | myapp',
+      title: 'Sign up | HelpingWheel',
       content: <AccountPage signup onSignIn={signedIn ? undefined : signedInSuccessfully} />,
     },
     '/signin': {
-      title: 'Sign in | myapp',
+      title: 'Sign in | HelpingWheel',
       content: <AccountPage signup={false} onSignIn={signedIn ? undefined : signedInSuccessfully} />,
     },
   }
   const routes: typeof pages = { ...pages, ...accountPages }
   const page = requestId ? {
-    title: 'Delivery request | myapp',
+    title: 'Delivery request | HelpingWheel',
     content: role === 'volunteer' ? <VolunteerRequestPage key={requestId} requestId={requestId} /> : (
       <PageCard title="Delivery request" description="Open this request from the Volunteer dashboard.">
         <a className="button primary" href={signedIn ? '/dashboard' : '/signin'}>{signedIn ? 'Back to dashboard' : 'Sign in'}</a>
@@ -346,10 +339,20 @@ export default function App() {
 
   return (
     <>
-      <header className="site-header">
-        <div className={signedIn ? 'nav-shell signed-in-nav' : 'nav-shell'}>
-          <a className="brand" href="/" aria-label="myapp home"><BrandMark />myapp</a>
-          <nav aria-label="Main navigation">
+      <header className="site-header" onKeyDown={(event) => {
+        if (event.key === 'Escape' && menuOpen) {
+          setMenuOpen(false)
+          menuButton.current?.focus()
+        }
+      }}>
+        <div className="nav-shell">
+          <a className="brand" href="/" aria-label="HelpingWheel home"><TruckIcon />HelpingWheel</a>
+          <button className="nav-toggle button secondary" ref={menuButton} type="button"
+            aria-expanded={menuOpen} aria-controls="main-navigation" onClick={() => setMenuOpen(!menuOpen)}>
+            <span className="nav-toggle-mark" aria-hidden="true" />
+            Menu
+          </button>
+          <nav id="main-navigation" className="main-navigation" aria-label="Main navigation" data-open={menuOpen}>
             <div className="site-links">
               {navigation.filter(({ primary, signedInOnly }) => signedIn ? !primary : !signedInOnly).map(({ href, label, primary }) => (
                 <a key={href} href={href} className={linkClass(primary)} aria-current={path === href ? 'page' : href === '/dashboard' && path.startsWith(requestPathPrefix) && role === 'volunteer' ? 'location' : undefined}>
@@ -361,6 +364,7 @@ export default function App() {
               <div className="account-actions">
                 <a className="profile-icon" href="/profile" aria-label="Edit profile" aria-current={path === '/profile' ? 'page' : undefined}>
                   <span aria-hidden="true" />
+                  <span className="profile-link-text">Profile</span>
                 </a>
                 <button className="button primary account-button" type="button" onClick={signOut} disabled={signingOut}>Logout</button>
               </div>
@@ -370,8 +374,9 @@ export default function App() {
       </header>
       <main className={path === '/' ? 'site-main home-main' : 'site-main'}>
         {notice && <p className="session-notice" role="alert">{notice}</p>}
-        {checkingSession ? <PageCard title="myapp" description="Checking your session…" /> : page.content}
+        {checkingSession ? <PageCard title="HelpingWheel" description="Checking your session…" /> : page.content}
       </main>
+      <footer className="site-footer"><p>Made with love <span aria-hidden="true">♥</span></p></footer>
     </>
   )
 }

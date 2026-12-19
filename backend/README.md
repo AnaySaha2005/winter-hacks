@@ -12,15 +12,25 @@ The HTTP API is under `/backend`. Development OpenAPI docs are at `http://127.0.
 
 ## Delivery lifecycle
 
-1. The coordinator saves the shelter name and location, then creates a supply request.
-2. The volunteer dashboard uses existing delivery records. The coordinator dashboard does not create assignments.
-3. The volunteer sees the first queued delivery as current. Completing it moves it to history and makes the next delivery current. The related supply request is also completed.
-4. A coordinator can delete an open or completed request. Assigned requests remain available until their delivery is completed.
-
-A DynamoDB transaction completes the delivery and its related supply request together.
+1. The coordinator saves the shelter name and address, then submits item quantities. FastAPI returns HTTP 202 with status `pending` after saving the request and a publish record in the same DynamoDB transaction.
+2. The FastAPI publisher sends the request ID and shelter key to the AWS SQS Standard queue. A publish record stays in DynamoDB until SQS accepts the message, so the publisher can retry after a failure.
+3. The worker checks available inventory at each collection store for the entire request. It ranks eligible stores by Amazon Location driving distance along the ordered route. It chooses the eligible volunteer with the fewest pending deliveries. It rechecks stock conditions, reserves inventory, and writes the shelter request, collection queue entry, and volunteer delivery in one DynamoDB transaction. Demo shelter requests go to demo volunteers. A concurrent stock or queue change triggers another lookup.
+4. Requests stay pending when no store has enough stock, no eligible route is found, or no eligible volunteer is registered. The worker acknowledges those outcomes. A shelter coordinator can retry the same request three minutes after submission or the previous retry. FastAPI sets a new cooldown and writes a fresh SQS publish record atomically. The worker ignores messages from earlier attempts. Infrastructure failures leave the message for SQS retry and dead-letter handling.
+5. Canceling a pending request prevents stale SQS messages from assigning it. Retried messages also leave previously matched requests alone. Only the assigned volunteer can complete a delivery. That operation updates the delivery, shelter request, and collection inventory together.
 
 [routing.py](routing.py) calls `generate_intermediate_points(source, destination)`. The placeholder returns an empty list. The API therefore returns two route points. The frontend can still use Amazon Location to draw the driving route between them.
 
 ## Configuration
 
-Copy [.env.example](.env.example) to `backend/.env` for local use. Keep real credentials in the AWS credential provider chain. See [DynamoDB](../database/README.md) for local setup and AWS deployment.
+Copy [.env.example](.env.example) to `backend/.env` for local use. Set `SQS_QUEUE_URL` to the main queue URL for new shelter requests. Both processes need `AWS_REGION`, `DYNAMODB_TABLE`, and the same SQS queue URL. For AWS DynamoDB, leave `DYNAMODB_ENDPOINT_URL` unset. Keep real credentials in the AWS credential provider chain. See [DynamoDB](../database/README.md) for local setup and AWS deployment.
+
+## Run the ECS worker
+
+The [Dockerfile](../Dockerfile) builds one image for both ECS Fargate services. The API uses the default image command, listens on port 3001, and exposes `/backend/health`. In the worker task definition, use the same image and set the container command to `["python", "-m", "backend.worker"]`. The worker needs no inbound port or load balancer.
+
+| Task role | Runtime permissions |
+| --- | --- |
+| API | Existing DynamoDB API permissions, including `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `ConditionCheckItem`, and `Scan` scoped to the three Winter Hacks tables. Grant `sqs:SendMessage` on the main queue. |
+| Worker | `dynamodb:GetItem`, `Query`, `Scan`, `ConditionCheckItem`, `PutItem`, and `UpdateItem` on the main table. Grant `Scan` and `ConditionCheckItem` on the collection stores table, and `Query` and `ConditionCheckItem` on inventory. Grant `sqs:ReceiveMessage`, `sqs:DeleteMessage`, and `sqs:ChangeMessageVisibility` on the main queue. Grant `geo-places:Geocode` on `arn:aws:geo-places:us-east-1::provider/default` and `geo-routes:CalculateRoutes` on `arn:aws:geo-routes:us-east-1::provider/default`. |
+
+The worker long-polls SQS and extends message visibility while processing. Give the task outbound connectivity to SQS, DynamoDB, and the Amazon Location APIs. Configure the API's `FRONTEND_ORIGINS` for the HTTPS frontend and leave `ENABLE_LOCAL_CLOUD_DEMO` off for both ECS services.

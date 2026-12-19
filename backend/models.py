@@ -77,7 +77,6 @@ class InventoryItem(Input):
 
 
 class AddRequest(Input):
-    collectionId: Identifier | None = None
     items: Annotated[list[RequestItem], Field(min_length=1, max_length=10)]
 
     @model_validator(mode="after")
@@ -87,7 +86,7 @@ class AddRequest(Input):
         return self
 
 
-class CompleteDelivery(Input):
+class RequestAction(Input):
     id: Identifier
 
 

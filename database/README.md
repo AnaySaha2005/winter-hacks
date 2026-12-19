@@ -7,8 +7,9 @@ The app uses a denormalized account and delivery table, `winter-hacks` by defaul
 | Partition key | Sort key | Contents |
 | --- | --- | --- |
 | `USER#<email>` | `PROFILE` | Email, Argon2id password hash, role, phone number, and role-specific profile fields |
-| `USER#<coordinator email>` | `REQUEST#<id>` | Supplies, quantities, creation order, request status, optional sender collection ID, and any assigned volunteer delivery ID |
-| `COLLECTION#<collection ID>` | `REQUEST#<id>` | Queued request ID, shelter details, supplies, and creation order |
+| `USER#<coordinator email>` | `REQUEST#<id>` | Supplies, quantities, creation order, request status, optional sender collection ID, and any assigned volunteer account key and delivery ID |
+| `COLLECTION#<collection ID>` | `REQUEST#<id>` | Queued request ID, shelter details, supplies, creation order, and road distance for new matches |
+| `OUTBOX#SHELTER_REQUESTS` | `REQUEST#<id>` | Request ID and shelter account key awaiting publication to SQS |
 | `COLLECTION#<collection ID>` | `QUEUE` | Revision that protects stock checks and edits against concurrent queue changes |
 | `USER#<volunteer email>` | `DELIVERY#<id>` | Pickup, shelter name and address, supply list, order, and linked request keys |
 | `SESSION#<token hash>` | `SESSION` | Email and expiration time |
@@ -16,9 +17,9 @@ The app uses a denormalized account and delivery table, `winter-hacks` by defaul
 
 The user record carries either personal volunteer fields or shelter facility fields. A delivery keeps a snapshot of the assigned supplies and destination. The frontend never receives password hashes or session tokens in JSON.
 
-A shelter request marked `pending` waits for stock and has no collection queue entry or inventory reservation.
+A shelter request starts as `pending` and has no collection queue entry or inventory reservation. Its SQS publish record is written in the same transaction. The worker sets the request to `open` and links its collection store when a match commits. Pending requests can also record that stock or a driving route was unavailable.
 
-Linked requests and queue entries are created together after checking physical stock against all ongoing and upcoming reservations. Canceling removes the reservation. When the shelter confirms the current delivery or its assigned volunteer completes it, one transaction deducts physical stock, deletes the queue entry, and marks the saved request completed. The earliest remaining entry becomes current. Reservations are derived from existing queue entries, including requests created before this inventory feature.
+Linked requests and queue entries are created together after checking physical stock against all ongoing and upcoming reservations. Canceling removes the reservation. When the assigned volunteer completes the delivery, one transaction deducts physical stock, deletes the queue entry, and marks the saved request completed. The earliest remaining entry becomes current. Reservations are derived from existing queue entries, including requests created before this inventory feature.
 
 ## Collection stores and inventory
 

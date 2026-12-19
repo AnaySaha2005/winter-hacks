@@ -4,12 +4,12 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from backend.auth import StoreDependency, get_account
-from backend.models import AddRequest, CompleteDelivery, Identifier, ShelterProfile, VolunteerProfile
+from backend.auth import SettingsDependency, StoreDependency, get_account
+from backend.models import AddRequest, Identifier, RequestAction, ShelterProfile, VolunteerProfile
+from backend.request_queue import enqueue_request, requeue_request, retry_available_at
 from backend.routing import delivery_route
 from database.collections import (
-    advance_queue_revision, collection_key, collection_queue, dispatch_stock, new_item, queue_revision,
-    queued_request, read_collection, require_available_stock, reserved_inventory,
+    advance_queue_revision, collection_queue, dispatch_stock, queue_revision,
 )
 from database.store import DynamoItem, Store, encode
 
@@ -66,7 +66,12 @@ def save_shelter(payload: ShelterProfile, account: Account, store: StoreDependen
 
 
 def supply_request(item: DynamoItem) -> DynamoItem:
-    return {"id": item["id"], "items": item["items"], "status": item["status"]}
+    response = {"id": item["id"], "items": item["items"], "status": item["status"]}
+    if item["status"] == "pending":
+        response["retryAt"] = (retry_available_at(item) + 999_999) // 1_000_000
+        if item.get("match_state"):
+            response["pendingReason"] = item["match_state"]
+    return response
 
 
 @router.get("/saved_requests")
@@ -98,48 +103,67 @@ def ongoing_requests(account: Account, store: StoreDependency):
                 "deliveryStatus": (
                     "ongoing" if current_by_collection.get(item["collection_id"]) == item["id"] else "upcoming"
                 ) if item.get("collection_id") else None,
+                **({"collectionStore": item["collection_name"]} if item.get("collection_name") else {}),
             }
             for item in active
         ],
     }
 
 
-@router.post("/add_request", status_code=status.HTTP_201_CREATED)
-def add_request(payload: AddRequest, account: Account, store: StoreDependency):
+@router.post("/add_request", status_code=status.HTTP_202_ACCEPTED)
+def add_request(payload: AddRequest, account: Account, store: StoreDependency, settings: SettingsDependency):
     require_role(account, "shelter-coordinator")
+    if not settings.sqs_queue_url:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Delivery matching is unavailable. Try again later.")
+    shelter = shelter_profile(account)
+    if not shelter["shelterName"] or not shelter["location"]:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Save your shelter name and address before requesting a delivery.")
+
     request_id = uuid4().hex
     item = {
         "pk": account["pk"], "sk": "REQUEST#" + request_id, "id": request_id,
-        "items": [line.model_dump() for line in payload.items], "status": "open", "created": time_ns(),
+        "items": [line.model_dump() for line in payload.items], "status": "pending", "match_state": "queued",
+        "shelter": {"name": shelter["shelterName"], "location": shelter["location"]}, "created": time_ns(),
     }
-    if payload.collectionId is None:
-        created = store.create(item)
-    else:
-        shelter = shelter_profile(account)
-        if not shelter["shelterName"] or not shelter["location"]:
-            raise HTTPException(status.HTTP_409_CONFLICT, "Save your shelter name and address before requesting a delivery.")
-        if not read_collection(store, payload.collectionId):
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Collection store not found.")
-        item["collection_id"] = payload.collectionId
-        revision = queue_revision(store, payload.collectionId)
-        queue = collection_queue(store, payload.collectionId)
-        if queue:
-            item["created"] = max(item["created"], int(queue[-1]["created"]) + 1)
-        queued = queued_request(item, shelter)
-        created = store.transaction(
-            {"ConditionCheck": {
-                "TableName": store.collections_table,
-                "Key": collection_key(payload.collectionId),
-                "ConditionExpression": "attribute_exists(collection_id)",
-            }},
-            new_item(store.table, "pk", item),
-            new_item(store.table, "pk", queued),
-            advance_queue_revision(store, payload.collectionId, revision),
-            *require_available_stock(store, payload.collectionId, item["items"], reserved_inventory(queue)),
-        )
-    if not created:
-        raise HTTPException(status.HTTP_409_CONFLICT, "The store has insufficient available stock for this request or its queue changed. Check the quantities and try again.")
+    if not enqueue_request(store, item):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Could not save the request. Try again.")
     return supply_request(item)
+
+
+def enforce_retry_cooldown(item: DynamoItem, now: int) -> None:
+    remaining_ns = retry_available_at(item) - now
+    if remaining_ns > 0:
+        seconds = (remaining_ns + 999_999_999) // 1_000_000_000
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"Retry is available in {seconds} seconds.",
+            headers={"Retry-After": str(seconds)},
+        )
+
+
+@router.post("/retry_request", status_code=status.HTTP_202_ACCEPTED)
+def retry_request(payload: RequestAction, account: Account, store: StoreDependency, settings: SettingsDependency):
+    require_role(account, "shelter-coordinator")
+    if not settings.sqs_queue_url:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Delivery matching is unavailable. Try again later.")
+    item = store.get(account["pk"], "REQUEST#" + payload.id)
+    if not item:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found.")
+    if item["status"] != "pending":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only pending requests can be retried.")
+
+    now = time_ns()
+    enforce_retry_cooldown(item, now)
+    shelter = item.get("shelter") or {"name": account.get("shelter_name"), "location": account.get("location")}
+    if not shelter["name"] or not shelter["location"]:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Save your shelter name and address before retrying.")
+
+    if not requeue_request(store, item, shelter, now):
+        current = store.get(account["pk"], item["sk"])
+        if current and current["status"] == "pending":
+            enforce_retry_cooldown(current, time_ns())
+        raise HTTPException(status.HTTP_409_CONFLICT, "The request changed. Refresh and try again.")
+    return supply_request({**item, "match_state": "queued", "last_attempt_at": now})
 
 
 def queue_removal(store: Store, item: DynamoItem) -> DynamoItem:
@@ -181,16 +205,11 @@ def remove_request(id: RequestId, account: Account, store: StoreDependency):
 
 
 def finish_supply_request(
-    store: Store, item: DynamoItem, revision: str | None = None, delivery_id: str | None = None,
+    store: Store, item: DynamoItem, delivery_id: str, revision: str | None = None,
 ) -> list[DynamoItem]:
     names = {"#status": "status"}
-    values = {":completed": "completed", ":assigned": "assigned"}
-    if delivery_id is None:
-        condition = "#status IN (:open, :assigned)"
-        values[":open"] = "open"
-    else:
-        condition = "#status = :assigned AND delivery_id = :delivery"
-        values[":delivery"] = delivery_id
+    values = {":completed": "completed", ":assigned": "assigned", ":delivery": delivery_id}
+    condition = "#status = :assigned AND delivery_id = :delivery"
 
     collection_id = item.get("collection_id")
     if collection_id:
@@ -211,33 +230,6 @@ def finish_supply_request(
             *dispatch_stock(store, collection_id, item["items"]),
         ])
     return operations
-
-
-@router.post("/complete_shelter_delivery")
-def complete_shelter_delivery(payload: CompleteDelivery, account: Account, store: StoreDependency):
-    require_role(account, "shelter-coordinator")
-    item = store.get(account["pk"], "REQUEST#" + payload.id)
-    if not item:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found.")
-    if not item.get("collection_id"):
-        raise HTTPException(status.HTTP_409_CONFLICT, "This request is not linked to a collection store.")
-    if item["status"] == "completed":
-        return supply_request(item)
-    if item["status"] == "pending":
-        raise HTTPException(status.HTTP_409_CONFLICT, "This request is waiting for stock.")
-    collection_id = item["collection_id"]
-    revision = queue_revision(store, collection_id)
-    queue = collection_queue(store, collection_id)
-    if not queue or queue[0]["id"] != payload.id or queue[0]["shelter_owner"] != account["pk"]:
-        saved = store.get(item["pk"], item["sk"])
-        if saved and saved["status"] == "completed":
-            return supply_request(saved)
-        raise HTTPException(status.HTTP_409_CONFLICT, "Only the ongoing delivery can be marked completed.")
-    completed = store.transaction(*finish_supply_request(store, item, revision))
-    saved = store.get(item["pk"], item["sk"])
-    if not saved or (not completed and saved["status"] != "completed"):
-        raise HTTPException(status.HTTP_409_CONFLICT, "The queue changed or there is insufficient physical stock. Refresh and try again.")
-    return supply_request(saved)
 
 
 def delivery_info(item: DynamoItem) -> DynamoItem:
@@ -292,7 +284,7 @@ def request_route(id: RequestId, account: Account, store: StoreDependency):
 
 
 @router.post("/complete_delivery")
-def complete_delivery(payload: CompleteDelivery, account: Account, store: StoreDependency):
+def complete_delivery(payload: RequestAction, account: Account, store: StoreDependency):
     require_role(account, "volunteer")
     delivery = owned_delivery(store, account, payload.id)
     related = store.get(delivery["coordinator"], delivery["request_key"])
@@ -314,7 +306,7 @@ def complete_delivery(payload: CompleteDelivery, account: Account, store: StoreD
     if related and related["status"] != "completed":
         collection_id = related.get("collection_id")
         revision = queue_revision(store, collection_id) if collection_id else None
-        updates.extend(finish_supply_request(store, related, revision, delivery["id"]))
+        updates.extend(finish_supply_request(store, related, delivery["id"], revision))
 
     if updates and not store.transaction(*updates):
         saved = store.get(delivery["coordinator"], delivery["request_key"])

@@ -27,7 +27,7 @@ npm install
 npm start
 ```
 
-Open [myapp](http://localhost:5173/signup) to create an account. Create a Volunteer account and a Shelter Coordinator account with different emails to see their dashboards. The coordinator can save the shelter details and create supply requests. Volunteers can view and complete existing deliveries.
+Open [HelpingWheel](http://localhost:5173/signup) to create an account. Create a Volunteer account and a Shelter Coordinator account with different emails to see their dashboards. The coordinator can save the shelter details and create supply requests. Volunteers can view and complete existing deliveries.
 
 ## Demo accounts
 

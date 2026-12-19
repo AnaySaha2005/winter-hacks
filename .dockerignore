@@ -1,0 +1,9 @@
+**
+!backend/
+!backend/**
+!database/
+!database/**
+backend/.env*
+backend/tests/
+**/__pycache__/
+**/*.pyc

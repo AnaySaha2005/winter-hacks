@@ -1,3 +1,5 @@
+import asyncio
+from contextlib import asynccontextmanager
 import logging
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -11,6 +13,7 @@ from backend.auth import router as auth_router
 from backend.collection import router as collection_router
 from backend.config import Settings, get_settings
 from backend.dashboard import router as dashboard_router
+from backend.request_queue import run_publisher, sqs_client
 from database.store import get_store, store_for
 
 logger = logging.getLogger(__name__)
@@ -18,7 +21,24 @@ logger = logging.getLogger(__name__)
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
-    app = FastAPI(title="Winter Hacks API", version="0.1.0")
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if not settings.sqs_queue_url:
+            yield
+            return
+
+        stop = asyncio.Event()
+        publisher = asyncio.create_task(
+            run_publisher(store_for(settings), sqs_client(settings), settings.sqs_queue_url, stop),
+        )
+        try:
+            yield
+        finally:
+            stop.set()
+            await publisher
+
+    app = FastAPI(title="Winter Hacks API", version="0.1.0", lifespan=lifespan)
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_store] = lambda: store_for(settings)
 
