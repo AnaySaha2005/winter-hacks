@@ -45,14 +45,16 @@ export default function AwsRouteMap({ route }: { route: DeliveryRoute }) {
 
         const bounds = new LngLatBounds()
         route.lines.forEach((line) => line.forEach((position) => bounds.extend(position)))
-        route.points.forEach(({ coordinates, label }, index) => {
+        const pickup = route.points[0]
+        const destination = route.points[route.points.length - 1]
+        for (const [letter, { coordinates, label }] of [['A', pickup], ['B', destination]] as const) {
           bounds.extend(coordinates)
           const marker = document.createElement('div')
           marker.className = 'route-marker'
-          marker.textContent = index === 0 ? 'A' : index === route.points.length - 1 ? 'B' : String(index)
+          marker.textContent = letter
           marker.title = label
           new Marker({ element: marker }).setLngLat(coordinates).addTo(view)
-        })
+        }
         view.fitBounds(bounds, { padding: 52, maxZoom: 16, duration: 0 })
       })
     }

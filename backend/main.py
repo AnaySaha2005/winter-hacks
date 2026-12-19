@@ -1,20 +1,24 @@
 import asyncio
 from contextlib import asynccontextmanager
 import logging
+import os
 
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from backend.auth import router as auth_router
+from backend.auth import get_account, router as auth_router
 from backend.collection import router as collection_router
 from backend.config import Settings, get_settings
 from backend.dashboard import router as dashboard_router
 from backend.request_queue import run_publisher, sqs_client
 from database.store import get_store, store_for
+from route_planner.delivery import router as delivery_routes
+from route_planner.observations import run_air_publisher
+from route_planner.planner import router as planner_routes
 
 logger = logging.getLogger(__name__)
 
@@ -24,19 +28,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        if not settings.sqs_queue_url:
-            yield
-            return
-
         stop = asyncio.Event()
-        publisher = asyncio.create_task(
-            run_publisher(store_for(settings), sqs_client(settings), settings.sqs_queue_url, stop),
-        )
+        tasks = []
+        if settings.sqs_queue_url:
+            tasks.append(asyncio.create_task(
+                run_publisher(store_for(settings), sqs_client(settings), settings.sqs_queue_url, stop),
+            ))
+        air_mode = os.getenv("AIR_MODE")
+        if air_mode in ("shared_demo", "shared_cpcb"):
+            tasks.append(asyncio.create_task(
+                run_air_publisher(store_for(settings), stop, cpcb=air_mode == "shared_cpcb"),
+            ))
         try:
             yield
         finally:
             stop.set()
-            await publisher
+            await asyncio.gather(*tasks)
 
     app = FastAPI(title="Winter Hacks API", version="0.1.0", lifespan=lifespan)
     app.dependency_overrides[get_settings] = lambda: settings
@@ -80,10 +87,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health():
         return {"ok": True}
 
-    from fastapi import Depends
-    from backend.auth import get_account
-    from backend.planner import router as planner
-    app.include_router(planner, prefix="/backend", dependencies=[Depends(get_account)])
+    app.include_router(planner_routes, prefix="/backend", dependencies=[Depends(get_account)])
+    app.include_router(delivery_routes, prefix="/backend")
     app.include_router(auth_router)
     app.include_router(dashboard_router)
     app.include_router(collection_router)

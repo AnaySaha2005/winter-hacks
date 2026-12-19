@@ -66,4 +66,4 @@ The `--cloud` command creates tables and does not seed demo accounts. Runtime ro
 .\.venv\Scripts\python.exe -m database.reset_cloud_demo --account-id YOUR_AWS_ACCOUNT_ID --apply YOUR_BASE_TABLE_NAME
 ```
 
-The reset checks the table schema and verifies the results after writing. It creates one account per role with the private demo password `123`. Set `ENABLE_LOCAL_CLOUD_DEMO=true` and run FastAPI on `127.0.0.1` to use those accounts. Keep that flag off for public deployments. The reset affects DynamoDB records. SQS messages already present still follow the queue's own retention and retry rules.
+The reset checks the table schema and verifies the results after writing. It seeds the same [Kolkata demo accounts](../README.md#demo-accounts) with the private demo password `123`. Set `ENABLE_LOCAL_CLOUD_DEMO=true` and run FastAPI on `127.0.0.1` to use those accounts. Keep that flag off for public deployments. The reset affects DynamoDB records. SQS messages already present still follow the queue's own retention and retry rules.

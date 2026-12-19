@@ -1,4 +1,5 @@
 import sys
+from pathlib import Path
 import osmnx as ox
 from shapely.geometry import Point
 from pyproj import Transformer
@@ -13,5 +14,5 @@ if __name__ == "__main__":
         transform(back.transform, circle), network_type="drive", retain_all=True
     )
     ox.save_graphml(
-        ox.project_graph(graph, to_crs="EPSG:32645"), f"data/roads-{km:g}.graphml"
+        ox.project_graph(graph, to_crs="EPSG:32645"), Path(__file__).with_name("data") / f"roads-{km:g}.graphml"
     )

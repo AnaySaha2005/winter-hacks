@@ -1,5 +1,5 @@
 from decimal import Decimal
-from backend.dispatch import Estimate
+from route_planner.dispatch import Estimate
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass

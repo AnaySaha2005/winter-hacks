@@ -410,6 +410,25 @@ textarea { resize: vertical; }
 .upcoming-delivery-list { margin-top: 1rem; }
 .back-to-dashboard { display: inline-block; margin-bottom: 1rem; color: var(--blue); font-weight: 650; }
 
+.route-summary { margin-top: 1rem; }
+.route-summary .detail-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: .65rem;
+}
+.route-summary .detail-pair {
+  display: grid;
+  align-content: start;
+  gap: .2rem;
+  padding: .75rem .9rem;
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+  background: #f5f9ff;
+}
+.route-summary .detail-pair dt,
+.route-attribution span { color: var(--blue); font-weight: 700; }
+.route-summary .detail-pair dd { color: #000; font-variant-numeric: tabular-nums; }
+.route-attribution { margin: .5rem 0 0; color: #000; font-size: .8rem; }
+
 .delivery-map {
   display: block;
   width: 100%;
@@ -422,7 +441,6 @@ textarea { resize: vertical; }
 .nav-link[aria-current='location'] { background: #eaf1ff; color: var(--blue); }
 
 .route-stops-heading { margin: 1rem 0 .35rem; font-size: 1rem; }
-.route-stops { margin-top: 0; padding-left: 1.5rem; color: var(--muted); overflow-wrap: anywhere; }
 
 .route-marker {
   display: grid;

@@ -8,5 +8,8 @@ backend/tests/
 **/__pycache__/
 **/*.pyc
 
-!data/
-!data/**
+!route_planner/
+!route_planner/**
+route_planner/tests/
+route_planner/**/__pycache__/
+route_planner/**/*.pyc

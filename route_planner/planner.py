@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, APIRouter
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from backend.airroute import DATA, best_path, compare, roads, update_graph
+from route_planner.airroute import DATA, best_path, compare, roads, update_graph
 
 Pin = str | tuple[float, float]
 

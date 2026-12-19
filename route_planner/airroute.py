@@ -8,9 +8,11 @@ import numpy as np
 import shapely as sh
 from shapely.ops import substring
 from pyproj import Geod
-from backend.air import fit, latest, project, gps
+from route_planner.air import fit, latest, project, gps
+from route_planner.aqi import AQI_MODES
 
-DATA = Path(__file__).resolve().parents[1] / "data"
+DATA = Path(__file__).resolve().parent / "data"
+DISTANCE_ONLY = ("distance_only", 0, None, None, 1, 0, None)
 
 
 def read(name):
@@ -29,6 +31,14 @@ for row in read("addresses.csv") + read("kolkata20.csv"):
             places[norm(row[field])].add(
                 (float(row["latitude"]), float(row["longitude"]))
             )
+
+
+# City-qualified demo addresses identify the exact CSV location even when an
+# unqualified street address has multiple matches in the road dataset.
+for row in read("kolkata20.csv"):
+    places[norm(row["address"] + ", Kolkata")].add(
+        (float(row["latitude"]), float(row["longitude"]))
+    )
 
 
 def resolve(value):
@@ -79,6 +89,11 @@ class Roads:
         self.step = -1
 
     def update(self, rows=None):
+        mode = os.getenv("AIR_MODE", "demo")
+        if rows is None and mode in ("shared_demo", "shared_cpcb"):
+            snapshot = self.current()
+            return dict(mode=snapshot[0], stations=snapshot[5], updated=snapshot[-1])
+
         with self.update_lock:
             if rows is not None:
                 mode = "provided_aqi"
@@ -93,38 +108,48 @@ class Roads:
                 expiry = math.inf
             else:
                 if os.getenv("AIR_MODE") == "dynamo":
-                    from backend.observations import fetch, get_store
+                    from route_planner.observations import fetch, get_store
 
                     rows = fetch(get_store())
                 else:
                     rows = latest()
                 expiry = min(r[3] for r in rows) + 10800
                 mode = "openaq_pm25_ug_m3"
-            model = fit(rows)
-            scale = 100 if mode.startswith("openaq") else 250
-            estimates = model.predict(self.mid)
-            self.snapshot = (
-                mode,
-                expiry,
-                model,
-                estimates.tolist(),
-                scale,
-                len(rows),
-                time.time(),
-            )
+            self.snapshot = self.fit_snapshot(rows, mode, expiry, time.time())
             return dict(mode=mode, stations=len(rows), updated=self.snapshot[-1])
 
+    def fit_snapshot(self, rows, mode, expiry, updated_at):
+        model = fit(rows)
+        scale = 100 if mode.startswith("openaq") or mode in AQI_MODES else 250
+        return (mode, expiry, model, model.predict(self.mid).tolist(), scale, len(rows), updated_at)
+
+    def shared_snapshot(self, *, cpcb):
+        from route_planner.observations import fetch_cpcb_snapshot, fetch_demo_snapshot, get_store
+
+        with self.update_lock:
+            fetch_snapshot = fetch_cpcb_snapshot if cpcb else fetch_demo_snapshot
+            shared = fetch_snapshot(get_store())
+            if shared is None:
+                return DISTANCE_ONLY
+            mode, published_at, expiry, rows = shared
+            if (self.snapshot is None or self.snapshot[0] != mode or self.snapshot[1] != expiry
+                    or self.snapshot[5] != len(rows) or self.snapshot[-1] != published_at):
+                self.snapshot = self.fit_snapshot(rows, mode, expiry, published_at)
+            return self.snapshot
+
     def current(self):
+        mode = os.getenv("AIR_MODE", "demo")
+        if mode in ("shared_demo", "shared_cpcb"):
+            return self.shared_snapshot(cpcb=mode == "shared_cpcb")
+
         with self.refresh_lock:
-            live = os.getenv("AIR_MODE", "demo") != "demo"
-            interval = (
-                60 if os.getenv("AIR_MODE") == "dynamo" else 3600 if live else 300
-            )
+            live = mode != "demo"
+            interval = 60 if mode == "dynamo" else 3600 if live else 300
             if (
                 not self.snapshot or self.snapshot[0] != "provided_aqi"
             ) and time.time() - self.started >= interval:
                 self.started = time.time()
-                if os.getenv("AIR_MODE") == "dynamo":
+                if mode == "dynamo":
                     try:
                         self.update()
                     except Exception:
@@ -136,7 +161,7 @@ class Roads:
             snap = self.snapshot
             if snap and time.time() < snap[1]:
                 return snap
-            return ("distance_only", 0, None, None, 1, 0, None)
+            return DISTANCE_ONLY
 
     def refresh(self):
         try:
@@ -180,9 +205,9 @@ class Roads:
             extra[u].append((-2, i, 0, end))
             if self.length[i] - end < 1e-6:
                 extra[v].append((-2, i, end, end))
-        values, scale = snap[3:5]
+        values = snap[3]
 
-        def search(w):
+        def search(*, minimize_peak=False, air_limit=math.inf, condition_weight=0):
             queue = [(0, -1)]
             best = {-1: 0}
             prev = {}
@@ -194,8 +219,11 @@ class Roads:
                     break
                 roads = ((v, i, 0, self.length[i]) for v, i in self.adj.get(u, ()))
                 for v, i, l, r in chain(roads, extra.get(u, ())):
-                    penalty = w * values[i] / scale if values is not None else 0
-                    new = cost + (r - l) * (1 + penalty)
+                    length = r - l
+                    air = values[i] if values is not None and length > 0 else 0
+                    if air > air_limit:
+                        continue
+                    new = max(cost, air) if minimize_peak else cost + length * (1 + condition_weight * air)
                     if new < best.get(v, math.inf):
                         best[v] = new
                         prev[v] = (u, i, l, r)
@@ -208,9 +236,20 @@ class Roads:
                 u, i, l, r = prev[u]
                 if r > l:
                     parts.append((i, l, r))
-            return parts[::-1]
+            return best[-2], parts[::-1]
 
-        return search(weight), search(0)
+        _, shortest = search()
+        if weight == 0 or values is None:
+            return shortest, shortest
+        if snap[0] in AQI_MODES:
+            _, selected = search(condition_weight=weight / snap[4])
+            return selected, shortest
+
+        # Find the lowest achievable peak first, then the shortest route
+        # under that ceiling. Later segments can erase a peak-penalty tiebreak.
+        peak, _ = search(minimize_peak=True)
+        _, cleanest = search(air_limit=peak)
+        return cleanest, shortest
 
     def route(self, source, destination, weight=1, snapshot=None):
         if not 0 <= weight <= 5:
@@ -224,9 +263,11 @@ class Roads:
         def stats(parts):
             distance = sum(r - l for i, l, r in parts)
             total = sum((r - l) * values[i] for i, l, r in parts) if model else 0
+            peak = round(max(values[i] for i, _, _ in parts), 2) if model is not None and parts else None
             return dict(
                 distance_m=round(distance, 2),
-                mean_air=round(total / distance, 2) if model and distance else None,
+                mean_air=round(total / distance, 2) if peak is not None else None,
+                peak_air=peak,
                 score=round((distance + weight * total / scale) / 1000, 5),
             )
 
@@ -243,10 +284,10 @@ class Roads:
         line = sh.LineString(coords)
         marks = [*range(0, math.ceil(line.length), 1000), line.length]
         xy = [line.interpolate(m).coords[0] for m in marks]
-        air = model.predict(xy).tolist() if model else [None] * len(xy)
+        air = model.predict(xy).tolist() if model is not None else [None] * len(xy)
         nearest = (
             model.kneighbors(xy, n_neighbors=1)[0].ravel()
-            if model
+            if model is not None
             else [None] * len(xy)
         )
         checks = [
@@ -255,6 +296,9 @@ class Roads:
                 at_m=round(m, 2),
                 coordinates=gps(*p),
                 air=round(v, 2) if v is not None else None,
+                aqi=round(v, 2) if mode == "cpcb_aqi" and v is not None else None,
+                aqi_subindex=round(v, 2) if mode == "cpcb_subindex" and v is not None else None,
+                aqi_penalty=round(v / scale, 4) if mode in AQI_MODES and v is not None else None,
             )
             for m, p, v, dist in zip(marks, xy, air, nearest)
         ]

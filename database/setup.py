@@ -41,7 +41,7 @@ if __name__ == "__main__":
     settings = get_settings()
     parser = argparse.ArgumentParser(description="Create the myapp DynamoDB tables.")
     parser.add_argument("--cloud", action="store_true", help="Explicitly allow provisioning an AWS table.")
-    parser.add_argument("--no-demo", action="store_true", help="Skip the three demo accounts when using DynamoDB Local.")
+    parser.add_argument("--no-demo", action="store_true", help="Skip the demo accounts when using DynamoDB Local.")
     args = parser.parse_args()
     if not settings.dynamodb_endpoint and not args.cloud:
         parser.error("Configure DynamoDB Local or explicitly pass --cloud to create an AWS table.")
@@ -54,7 +54,7 @@ if __name__ == "__main__":
             from database.demo import seed_demo
 
             if seed_demo(store):
-                print("Created three local demo accounts and sample store inventory.")
+                print("Created local demo accounts and sample store inventory.")
     except RuntimeError as failure:
         parser.exit(1, str(failure) + "\n")
     except (BotoCoreError, ClientError) as failure:

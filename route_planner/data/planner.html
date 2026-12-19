@@ -9,7 +9,7 @@
 <p>Select a field and tap the map, or enter a numbered address or latitude, longitude.</p>
 <form><label>Pickup<input id="a" required value="22.5726,88.3639"></label>
 <label>Destination<input id="b" required value="22.5003,88.3719"></label>
-<label>Air penalty · <span id="w">1</span> (0 = shortest)<input id="weight" type="range" min="0" max="3" value="1" step=".1"></label>
+<label>Air weight in store score · <span id="w">1</span> (0 = shortest only)<input id="weight" type="range" min="0" max="3" value="1" step=".1"></label>
 <button>Find route</button><button type="button" id="swap">Reverse trip</button><button type="button" id="next">Change simulated air readings</button><button type="button" id="save" hidden>Download checkpoints CSV</button></form>
 <pre role="status" id="out">Select Find route to begin.</pre><small>Roads and addresses © OpenStreetMap contributors. Check entrances and local restrictions before dispatch.</small></aside><div id="map"></div></main>
 <script src="/leaflet/leaflet.js"></script>
@@ -31,10 +31,10 @@ async function run(change){
  const p=await post('/path',{source:a.value,destination:b.value,weight:+weight.value})
  if(token!==version)return
  const km=m=>(m/1000).toFixed(2)+' km'
- out.textContent=[p.mode.replaceAll('_',' '),'Selected  '+km(p.distance_m)+'  ·  score '+p.score,'Shortest  '+km(p.shortest.distance_m),'Mean estimate  '+(p.mean_air??'—')+'  ·  shortest '+(p.shortest.mean_air??'—'),'Green = selected · dashed = shortest','Detour '+p.detour_m+' m · score saved '+p.score_saved,'Pin to road  '+p.origin.gap_m+' m / '+p.target.gap_m+' m','','Checkpoints · estimated value',...p.checkpoints.map(c=>km(c.at_m)+'    '+(c.air??'—')+'    '+c.coordinates.slice().reverse().map(n=>n.toFixed(5)).join(', '))].join('\n')
+ out.textContent=[p.mode.replaceAll('_',' '),'Selected  '+km(p.distance_m)+'  ·  score '+p.score,'Shortest  '+km(p.shortest.distance_m),'Peak estimate  '+(p.peak_air??'—')+'  ·  shortest '+(p.shortest.peak_air??'—'),'Green = selected · dashed = shortest','Detour '+p.detour_m+' m · score difference '+p.score_saved,'Pin to road  '+p.origin.gap_m+' m / '+p.target.gap_m+' m','','Checkpoints',...p.checkpoints.map(c=>km(c.at_m)+'    '+(c.aqi_penalty==null ? 'Air '+(c.air??'—') : 'Penalty '+c.aqi_penalty)+'    '+c.coordinates.slice().reverse().map(n=>n.toFixed(5)).join(', '))].join('\n')
  el('save').hidden=false
  el('save').onclick=()=>{
-  const rows=['at_m,latitude,longitude,estimate,mode,nearest_station_m',...p.checkpoints.map(c=>[c.at_m,c.coordinates[1],c.coordinates[0],c.air,p.mode,c.nearest_station_m].join(','))]
+  const rows=['at_m,latitude,longitude,estimate,aqi_penalty,mode,nearest_station_m',...p.checkpoints.map(c=>[c.at_m,c.coordinates[1],c.coordinates[0],c.air,c.aqi_penalty,p.mode,c.nearest_station_m].join(','))]
   const link=document.createElement('a')
   link.href=URL.createObjectURL(new Blob([rows.join('\r\n')],{type:'text/csv'}))
   link.download='trip-checkpoints.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)

@@ -1,5 +1,6 @@
 import gzip
 import sys
+from pathlib import Path
 import osmnx as ox
 from shapely.geometry import LineString
 
@@ -7,7 +8,7 @@ from shapely.geometry import LineString
 def pack(path):
     g = ox.load_graphml(path)
     print(len(g), g.number_of_edges(), flush=True)
-    with gzip.open("data/roads.tsv.gz", "wt") as out:
+    with gzip.open(Path(__file__).with_name("data") / "roads.tsv.gz", "wt") as out:
         for u, v, d in g.edges(data=True):
 
             def coord(n):

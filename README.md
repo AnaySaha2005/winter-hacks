@@ -79,13 +79,16 @@ Open [HelpingWheel](http://localhost:5173). Vite forwards `/backend/*` to FastAP
 
 ## Demo accounts
 
-DynamoDB Local setup creates one account per role with the password `WinterHacks-Demo`. The accounts share a sample shelter request and delivery, and the collection site starts with stock.
+DynamoDB Local seeds the [sample Kolkata locations](route_planner/README.md) and uses the password `WinterHacks-Demo`. The accounts share a sample shelter request and delivery, and the collection site starts with stock.
 
-| Role | Email |
-| --- | --- |
-| Volunteer | `volunteer@example.com` |
-| Shelter Coordinator | `shelter@example.com` |
-| Collection Coordinator | `collection@example.com` |
+| Role | Email | Demo location |
+| --- | --- | --- |
+| Volunteer | volunteer@example.com | Sample delivery from Fairlawn Hotel to Dhakuria Public Library |
+| Shelter Coordinator | shelter@example.com | Dhakuria Public Library |
+| Shelter Coordinator | shelter2@example.com | Holy child school |
+| Shelter Coordinator | shelter3@example.com | Patha Bhavan Higher Secondary School |
+| Collection Coordinator | collection@example.com | Fairlawn Hotel |
+| Collection Coordinator | collection2@example.com | Ahuja Museum for Arts |
 
 Re-running setup preserves changes. Use `python -m database.setup --no-demo` to skip seeding a new local database. A separate [AWS development demo](database/README.md#reset-an-aws-development-database-for-a-local-demo) is also available. Demo sign-ins are limited to localhost.
 
@@ -99,7 +102,9 @@ Re-running setup preserves changes. Use `python -m database.setup --no-demo` to 
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r backend/requirements-dev.txt
-.\.venv\Scripts\python.exe -m pytest -q backend/tests
+.\.venv\Scripts\python.exe -m pytest -q backend/tests route_planner/tests
 Set-Location frontend
 npm run build
 ```
+
+See the [route planner](route_planner/README.md) for Kolkata routing, sample data, and the standalone map.

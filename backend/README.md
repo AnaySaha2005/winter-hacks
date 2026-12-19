@@ -21,12 +21,12 @@ The backend resolves role and ownership from the verified session for every prot
 
 1. A shelter coordinator saves the shelter's name and address, then submits positive whole-number quantities. FastAPI returns HTTP 202 after creating a `pending` request and its SQS publish record in one DynamoDB transaction.
 2. The publisher sends the request ID, shelter account key, and retry attempt to SQS. It deletes the publish record after SQS accepts the message. A failed publish stays in the database for the next publisher pass.
-3. The worker checks each store against the whole request, using physical stock minus existing reservations. It picks the nearest eligible store by driving distance and the eligible volunteer with the fewest pending deliveries. Demo accounts match within the demo cohort. The linked request, store queue entry, volunteer delivery, and inventory reservation commit together. A stock or queue conflict causes a fresh lookup.
+3. The worker checks each store against the whole request, using physical stock minus existing reservations. In shared CPCB mode, the planner minimizes total driving distance weighted by the estimated CPCB AQI along the route. The worker ranks eligible stores by that same combined route score and chooses the eligible volunteer with the fewest pending deliveries. If two stores have the same score, the shorter route wins. Demo accounts match within the demo cohort. The linked request, store queue entry, volunteer delivery, and inventory reservation commit together. A stock or queue conflict causes a fresh lookup.
 4. A request stays pending if stock, a driving route, or an eligible volunteer is unavailable. The worker records the reason and acknowledges the message. The shelter can retry the same request three minutes after submission or its last retry. The API enforces the cooldown and returns HTTP 429 with `Retry-After` when it is too early.
 5. The worker ignores stale retry attempts and jobs for already matched or deleted requests. A processing error leaves the SQS message for redelivery and eventual dead-letter handling.
 6. Only the assigned volunteer can mark their current delivery completed. One transaction marks both the volunteer delivery and shelter request completed, removes the collection queue entry, and deducts physical stock. The shelter's active list excludes completed requests. The saved request remains visible as completed.
 
-The route endpoint returns the pickup, optional waypoints, and shelter in travel order. The waypoint generator in [routing.py](routing.py) currently returns an empty array. Both the worker's distance calculation and the volunteer map can use intermediate points when the generator is implemented.
+The [route planner](../route_planner/README.md) provides the mapped route and checkpoints. The route-points endpoint returns the pickup, optional waypoints, and shelter in travel order. The waypoint generator in [routing.py](routing.py) currently returns an empty array. Both the worker's distance calculation and the volunteer map can use intermediate points when the generator is implemented.
 
 ## Configuration
 
@@ -79,4 +79,4 @@ Scope actions to the named tables and queue in the deployment account. The liste
 | Request stays “Finding a collection store” | Check the API publisher logs, SQS and dead-letter queue, worker logs, and whether both processes target the same database and queue. |
 | Request stays “Waiting for stock” or “Waiting for a volunteer” | Check available stock and volunteer accounts. Use Retry once the cooldown ends to run matching again. |
 
-From the repository root, install [development requirements](requirements-dev.txt) and run `python -m pytest -q backend/tests`. The tests use simulated AWS services.
+From the repository root, install [development requirements](requirements-dev.txt) and run `python -m pytest -q backend/tests route_planner/tests`. The tests use simulated AWS services.

@@ -7,7 +7,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from backend.config import get_settings
 from backend.matching import match_request
 from backend.request_queue import RequestJob, sqs_client
-from backend.dispatch import measurement
+from route_planner.dispatch import measurement
 from database.store import store_for
 
 logger = logging.getLogger(__name__)

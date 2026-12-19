@@ -2,11 +2,12 @@
 
 import csv
 import sys
+from pathlib import Path
 import osmium as osm
 from pyproj import Geod
 
 geo = Geod(ellps="WGS84")
-with open("data/addresses.csv", "w") as out:
+with open(Path(__file__).with_name("data") / "addresses.csv", "w") as out:
     writer = csv.writer(out)
     writer.writerow(["address", "latitude", "longitude", "osm", "place"])
     for obj in (

@@ -1,7 +1,7 @@
 """Export all collection/shelter pairs and their checkpoint estimates from one snapshot."""
 
 import csv, json
-from backend.airroute import DATA, roads, read
+from route_planner.airroute import DATA, roads, read
 
 
 def export():
@@ -29,7 +29,7 @@ def export():
         routes.writeheader()
         checks = csv.writer(cf)
         checks.writerow(
-            "source destination index at_m latitude longitude estimate mode nearest_station_m".split()
+            "source destination index at_m latitude longitude estimate aqi_penalty mode nearest_station_m".split()
         )
         for target in targets:
             options = []
@@ -75,6 +75,7 @@ def export():
                             round(y, 7),
                             round(x, 7),
                             c["air"],
+                            c["aqi_penalty"],
                             p["mode"],
                             c["nearest_station_m"],
                         ]

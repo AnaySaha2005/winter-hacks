@@ -18,6 +18,7 @@ from backend.models import RoutePoint
 from backend.request_queue import OUTBOX, RETRY_COOLDOWN_NS, RequestJob, publish_requests
 from backend.road_distance import RoadDistances
 from backend.worker import process_message
+from route_planner.dispatch import Estimate
 from database.collections import collection_item, collection_queue
 from database.demo import DEMO_PASSWORD, DEMO_ROLES, seed_demo
 from database.reset_cloud_demo import CLOUD_DEMO_PASSWORD, replace_records, replacement_records, scan_tables
@@ -100,6 +101,9 @@ def test_password_auth_and_role_isolation(clients):
 
 
 def test_shelter_requests_and_existing_volunteer_deliveries(clients):
+    from itertools import count
+
+    timestamps = count(time_ns())
     coordinator, volunteer, other, store = clients
     signup(coordinator, "shelter@example.com", "shelter-coordinator")
     signup(volunteer, "volunteer@example.com", "volunteer")
@@ -115,7 +119,7 @@ def test_shelter_requests_and_existing_volunteer_deliveries(clients):
         request_id = uuid4().hex
         assert store.create({
             "pk": account_key("shelter@example.com"), "sk": "REQUEST#" + request_id, "id": request_id,
-            "items": [{"supply": "Blankets", "quantity": quantity}], "status": "open", "created": time_ns(),
+            "items": [{"supply": "Blankets", "quantity": quantity}], "status": "open", "created": next(timestamps),
         })
         return request_id
 
@@ -134,7 +138,7 @@ def test_shelter_requests_and_existing_volunteer_deliveries(clients):
             "shelter": {"name": shelter["shelterName"], "location": shelter["location"]},
             "distance": Decimal("3.1"),
             "items": item["items"],
-            "created": time_ns(),
+            "created": next(timestamps),
             "status": "pending",
             "coordinator": coordinator_key,
             "request_key": request_key,
@@ -181,10 +185,12 @@ def test_collection_queue_advances_after_volunteer_completion(clients, previousl
         assert client.post("/backend/signin", json={"email": email, "password": DEMO_PASSWORD}).status_code == 200
 
     directory = shelter.get("/backend/collection_stores").json()
-    collection_id = directory[0]["collectionId"]
-    assert directory == [{
-        "collectionId": collection_id, "storeName": "Winter Donation Centre", "location": "789 Yonge St, Toronto, ON",
-    }]
+    collection_id = collection.get("/backend/collection_store").json()["collectionId"]
+    assert [(site["storeName"], site["location"]) for site in directory] == [
+        ("Ahuja Museum for Arts", "26 Lee ROad (OC Ganguly Street), Kolkata"),
+        ("Fairlawn Hotel", "14 Sudder Street, Kolkata"),
+    ]
+    assert directory[1]["collectionId"] == collection_id
     assert volunteer.get("/backend/collection_stores").status_code == 403
     assert shelter.get("/backend/collection_deliveries").status_code == 403
 
@@ -199,15 +205,18 @@ def test_collection_queue_advances_after_volunteer_completion(clients, previousl
         })
         assert response.status_code == 202, response.text
         request_id = response.json()["id"]
-        match_request(store, RequestJob(requestId=request_id, shelterKey=account_key("shelter@example.com")), lambda _: 3100)
+        match_request(
+            store, RequestJob(requestId=request_id, shelterKey=account_key("shelter@example.com")),
+            lambda points: 3100 if points[0].position == "14 Sudder Street, Kolkata" else 3200,
+        )
         return request_id
 
     second = add(3)
     first = shelter.get("/backend/saved_requests").json()[0]["id"]
     queue = collection.get("/backend/collection_deliveries").json()
-    assert queue["origin"] == {"name": "Winter Donation Centre", "location": "789 Yonge St, Toronto, ON"}
+    assert queue["origin"] == {"name": "Fairlawn Hotel", "location": "14 Sudder Street, Kolkata"}
     assert queue["current"]["id"] == first
-    assert queue["current"]["shelter"] == {"name": "Downtown Demo Shelter", "location": "100 Queen St W, Toronto, ON"}
+    assert queue["current"]["shelter"] == {"name": "Dhakuria Public Library", "location": "1 Sarat Ghosh Garden Road, Kolkata"}
     assert [item["id"] for item in queue["upcoming"]] == [second]
     assert [item["id"] for item in volunteer.get("/backend/volunteer_requests").json()["upcoming"]] == [second]
     assert volunteer.get("/backend/volunteer_request", params={"id": second}).json()["status"] == "upcoming"
@@ -256,7 +265,7 @@ def test_collection_queue_advances_after_volunteer_completion(clients, previousl
     assert queue["current"]["id"] == second
     assert queue["upcoming"] == []
     assert shelter.get("/backend/ongoing_requests").json()["requests"] == [
-        {"id": second, "itemCount": "4", "deliveryStatus": "ongoing", "collectionStore": "Winter Donation Centre"},
+        {"id": second, "itemCount": "4", "deliveryStatus": "ongoing", "collectionStore": "Fairlawn Hotel"},
     ]
     completed = volunteer.post("/backend/complete_delivery", json={"id": second})
     assert completed.status_code == 200, completed.text
@@ -298,7 +307,7 @@ def test_pending_shelter_request_stays_out_of_delivery_queue(clients):
     assert all(item["id"] != request_id for item in shelter.get("/backend/saved_requests").json())
 
 
-def test_sqs_matching_uses_distance_and_rechecks_stock_before_reserving(clients, monkeypatch):
+def test_sqs_matching_uses_combined_score_and_rechecks_stock_before_reserving(clients, monkeypatch):
     shelter, volunteer, other, store = clients
     signup(shelter, "shelter@example.com", "shelter-coordinator")
     signup(volunteer, "volunteer@example.com", "volunteer")
@@ -349,13 +358,17 @@ def test_sqs_matching_uses_distance_and_rechecks_stock_before_reserving(clients,
         assert points[-1].position == "Shelter address"
         source = points[0].position
         measured.append(source)
-        return {"Nearest": 1200, "Next nearest": 1900, "Farthest": 2500}[source]
+        return {
+            "Nearest": Estimate(1200, 4.8, "simulated_aqi"),
+            "Next nearest": Estimate(1900, 3.2, "simulated_aqi"),
+            "Farthest": Estimate(2500, 2.5, "simulated_aqi"),
+        }[source]
 
     attempts = []
     def consume_stock_then_reserve(storage, item, candidate, assigned_volunteer):
         name = candidate.facility["storeName"]
         attempts.append(name)
-        if name == "Nearest":
+        if name == "Farthest":
             storage.client.put_item(TableName=storage.inventory_table, Item=encode({
                 "collection_id": collection_ids[name], "supply": "Blankets", "quantity": 0,
             }))
@@ -364,7 +377,8 @@ def test_sqs_matching_uses_distance_and_rechecks_stock_before_reserving(clients,
     monkeypatch.setattr("backend.matching.assign_request", consume_stock_then_reserve)
     process_message(store, sqs, sqs_url, message, measure)
     assert set(measured) == {"Nearest", "Next nearest", "Farthest"}
-    assert attempts == ["Nearest", "Next nearest"]
+    assert attempts == ["Farthest", "Next nearest"]
+    assert not collection_queue(store, collection_ids["Farthest"])
     assert not collection_queue(store, collection_ids["Nearest"])
     queue = collection_queue(store, collection_ids["Next nearest"])
     assert [row["id"] for row in queue] == [request_id]
@@ -389,7 +403,7 @@ def test_sqs_matching_uses_distance_and_rechecks_stock_before_reserving(clients,
     ])["Attributes"] == {"ApproximateNumberOfMessages": "0", "ApproximateNumberOfMessagesNotVisible": "0"}
     assert [row["id"] for row in collection_queue(store, collection_ids["Next nearest"])] == [request_id]
     assert [row["id"] for row in store.query(account_key("volunteer@example.com"), "DELIVERY#")] == [request_id]
-    assert attempts == ["Nearest", "Next nearest"]
+    assert attempts == ["Farthest", "Next nearest"]
 
 
 def test_matching_waits_for_a_volunteer_in_the_shelter_account_cohort(clients):
@@ -563,7 +577,16 @@ def test_seed_demo_is_repeatable_without_overwriting_inventory(clients):
         result = client.post("/backend/signin", json={"email": email, "password": DEMO_PASSWORD})
         assert result.json()["role"] == role
     volunteer, shelter, collection = accounts
-    assert volunteer.get("/backend/volunteer_requests").json()["current"]["source"] == "Winter Donation Centre"
+    delivery = volunteer.get("/backend/volunteer_requests").json()["current"]
+    assert delivery["source"] == "Fairlawn Hotel"
+    assert delivery["pickupAddress"] == "14 Sudder Street, Kolkata"
+    assert delivery["distance"] == 12.0
+    assert delivery["shelter"]["name"] == "Dhakuria Public Library"
+    plan = volunteer.get("/backend/route_plan", params={"id": delivery["id"]})
+    assert plan.status_code == 200
+    assert plan.json()["route"]["lines"][0]
+    assert store.get(account_key("shelter2@example.com"), "PROFILE")["location"] == "2 Duff Street, Kolkata"
+    assert store.get(account_key("shelter3@example.com"), "PROFILE")["location"] == "82/7a Ballygunge Place, Kolkata"
     assert shelter.get("/backend/saved_requests").json()[0]["status"] == "assigned"
     assert len(collection.get("/backend/inventory").json()["items"]) == 3
     assert collection.put("/backend/inventory", json={"supply": "Blankets", "quantity": 99}).status_code == 200
@@ -607,9 +630,9 @@ def test_cloud_demo_reset_replaces_records_and_only_allows_loopback(clients):
 
 
 def test_dispatch_plan_and_shared_readings(clients,monkeypatch):
-    from backend.observations import publish,fetch
-    from backend.dispatch import measurement
-    from backend.airroute import roads
+    from route_planner.observations import publish,fetch
+    from route_planner.dispatch import measurement
+    from route_planner.airroute import roads
     from time import time
     shelter,volunteer,other,store=clients
     signup(shelter,"shelter@example.com","shelter-coordinator")
@@ -624,7 +647,7 @@ def test_dispatch_plan_and_shared_readings(clients,monkeypatch):
     publish(store,[(22.558,88.35,27,time()),(22.58,88.37,70,time())])
     assert len(fetch(store))==2
     monkeypatch.setenv("AIR_MODE","dynamo")
-    monkeypatch.setattr("backend.observations.get_store",lambda:store)
+    monkeypatch.setattr("route_planner.observations.get_store",lambda:store)
     g=roads()
     monkeypatch.setattr(g,'started',0)
     monkeypatch.setattr(g,'snapshot',None)
@@ -637,3 +660,139 @@ def test_dispatch_plan_and_shared_readings(clients,monkeypatch):
     assert result["checkpoints"][1]['at_m']==1000
     assert volunteer.get('/backend/volunteer_requests').json()['current']['source']=='A'
     assert volunteer.post('/backend/path',json={"source":"C01","destination":"S02"}).status_code==200
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_hourly_snapshot_is_published_without_routes_and_shared(clients, monkeypatch, live):
+    import asyncio
+    from threading import Lock
+    from types import SimpleNamespace
+
+    import numpy as np
+    from route_planner import observations
+    from route_planner.airroute import DISTANCE_ONLY, Roads
+
+    *_, store = clients
+    interval = observations.HOURLY_INTERVAL_SECONDS
+    start = 10 * interval
+    now = start + 7
+    stop = asyncio.Event()
+    delays = []
+    requests = []
+
+    def latest():
+        requests.append(now)
+        return {
+            "pm25": [(22.55, 88.35, len(requests) * 10, now - 60)],
+            "pm10": [(22.55, 88.35, len(requests) * 20, now - 60)],
+        }
+
+    def read_snapshot():
+        if live:
+            return observations.fetch_live_conditions(store)
+        return observations.fetch_hourly_snapshot(store, live=False)
+
+    async def advance_clock(wait, *, timeout):
+        nonlocal now
+        wait.close()
+        delays.append(timeout)
+        if len(delays) == 1:
+            first = read_snapshot()
+            assert first is not None and first[0] == start
+            now += timeout
+            raise TimeoutError
+        stop.set()
+
+    monkeypatch.setattr(observations, "latest_particles", latest)
+    monkeypatch.setattr(observations, "latest_weather", lambda: {
+        "visibility": [(22.55, 88.35, 2000 / len(requests), now)],
+        "precipitation": [(22.55, 88.35, 2.0, now)],
+    })
+    monkeypatch.setattr(observations, "time", SimpleNamespace(time=lambda: now))
+    monkeypatch.setattr(observations, "asyncio", SimpleNamespace(
+        to_thread=asyncio.to_thread, wait_for=advance_clock,
+    ))
+    asyncio.run(observations.run_air_publisher(store, stop, live=live))
+    assert delays == [interval - 7, interval]
+
+    snapshot = read_snapshot()
+    assert snapshot is not None and snapshot[0] == start + interval
+    if live:
+        observations.publish_live(store, now)
+        assert requests == [start + 7, start + interval]
+    else:
+        observations.publish_demo(store, start + 10)
+    assert read_snapshot() == snapshot
+
+    monkeypatch.setenv("AIR_MODE", "shared_live" if live else "shared_demo")
+    monkeypatch.setattr(observations, "get_store", lambda: store)
+    snapshots = []
+    for _ in range(2):
+        graph = Roads.__new__(Roads)
+        graph.snapshot = None
+        graph.update_lock = Lock()
+        graph.mid = np.array([[500000, 2495000]])
+        selected = graph.current()
+        assert graph.current() is selected
+        snapshots.append(selected)
+    expected_mode = "visibility_and_haze" if live else "simulated_aqi"
+    assert snapshots[0][0] == snapshots[1][0] == expected_mode
+    assert snapshots[0][3] == snapshots[1][3]
+    assert snapshots[0][-1] == snapshots[1][-1] == start + interval
+    now = snapshot[1]
+    if live:
+        assert graph.current()[0] == "particle_haze"
+        now += interval
+    assert graph.current() == DISTANCE_ONLY
+
+
+@pytest.mark.parametrize("air_mode", ["shared_demo", "shared_live", "shared_cpcb"])
+def test_fastapi_starts_air_publisher_without_an_sqs_queue(clients, monkeypatch, air_mode):
+    from threading import Event
+
+    *_, store = clients
+    started = Event()
+
+    async def publisher(publisher_store, stop, *, live, cpcb):
+        assert publisher_store is store
+        assert live == (air_mode != "shared_demo")
+        assert cpcb == (air_mode == "shared_cpcb")
+        started.set()
+        await stop.wait()
+
+    monkeypatch.setenv("AIR_MODE", air_mode)
+    monkeypatch.setattr("backend.main.store_for", lambda _settings: store)
+    monkeypatch.setattr("backend.main.run_air_publisher", publisher)
+    settings = Settings("us-east-1", store.table, "http://localhost:8000", (ORIGIN,))
+    with TestClient(create_app(settings)):
+        assert started.wait(3)
+
+
+def test_cpcb_snapshot_prefers_complete_station_aqi_then_falls_back(clients, monkeypatch):
+    from threading import Lock
+    from types import SimpleNamespace
+
+    import numpy as np
+    from route_planner import observations
+    from route_planner.airroute import DISTANCE_ONLY, Roads
+
+    *_, store = clients
+    now = 30 * 3600
+    monkeypatch.setattr(observations, "time", SimpleNamespace(time=lambda: now))
+    monkeypatch.setattr(observations, "get_store", lambda: store)
+    monkeypatch.setenv("AIR_MODE", "shared_cpcb")
+    observations.put_hourly_snapshot(store, observations.CPCB_KEY, now, {
+        "cpcb_aqi": [(22.55, 88.35, 70, now - 200)],
+        "cpcb_subindex": [(22.55, 88.35, 90, now - 100)],
+    })
+    graph = Roads.__new__(Roads)
+    graph.snapshot = None
+    graph.update_lock = Lock()
+    graph.mid = np.array([[500000, 2495000]])
+    complete = graph.current()
+    assert (complete[0], complete[3], complete[4]) == ("cpcb_aqi", [70], 100)
+    now += observations.MAX_LATEST_AGE_SECONDS - 200
+    partial = graph.current()
+    assert (partial[0], partial[3], partial[4]) == ("cpcb_subindex", [90], 100)
+    now += 100
+    assert graph.current() == DISTANCE_ONLY
