@@ -7,7 +7,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from backend.config import get_settings
 from backend.matching import match_request
 from backend.request_queue import RequestJob, sqs_client
-from backend.road_distance import RoadDistances
+from backend.dispatch import measurement
 from database.store import store_for
 
 logger = logging.getLogger(__name__)
@@ -62,7 +62,7 @@ def main() -> None:
 
         for message in messages:
             try:
-                process_message(store, sqs, queue_url, message, RoadDistances(settings.region).measure)
+                process_message(store, sqs, queue_url, message, measurement(settings.region))
             except Exception as failure:
                 reason = failure.response["Error"]["Code"] if isinstance(failure, ClientError) else type(failure).__name__
                 logger.error("Shelter message %s was left for retry (%s).", message.get("MessageId"), reason)
