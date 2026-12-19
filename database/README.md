@@ -1,59 +1,69 @@
-# DynamoDB
+# HelpingWheel database
 
-The app uses a denormalized account and delivery table, `winter-hacks` by default. The primary key is `pk` and the sort key is `sk`. [store.py](store.py) contains the DynamoDB access code and [setup.py](setup.py) provisions the table.
+HelpingWheel uses three DynamoDB tables. `DYNAMODB_TABLE` sets the base name. The examples use `winter-hacks`. [store.py](store.py) implements the data access layer and [setup.py](setup.py) provisions the tables.
 
-## Items
-
-| Partition key | Sort key | Contents |
+| Table | Primary key | Data |
 | --- | --- | --- |
-| `USER#<email>` | `PROFILE` | Email, Argon2id password hash, role, phone number, and role-specific profile fields |
-| `USER#<coordinator email>` | `REQUEST#<id>` | Supplies, quantities, creation order, request status, optional sender collection ID, and any assigned volunteer account key and delivery ID |
-| `COLLECTION#<collection ID>` | `REQUEST#<id>` | Queued request ID, shelter details, supplies, creation order, and road distance for new matches |
-| `OUTBOX#SHELTER_REQUESTS` | `REQUEST#<id>` | Request ID and shelter account key awaiting publication to SQS |
-| `COLLECTION#<collection ID>` | `QUEUE` | Revision that protects stock checks and edits against concurrent queue changes |
-| `USER#<volunteer email>` | `DELIVERY#<id>` | Pickup, shelter name and address, supply list, order, and linked request keys |
-| `SESSION#<token hash>` | `SESSION` | Email and expiration time |
-| `RATE#<scope>#<identifier hash>` | Time window | Attempt count and expiration time |
+| `winter-hacks` | `pk` and `sk` | Accounts, sessions, shelter requests, volunteer deliveries, collection queues, and SQS publish records |
+| `winter-hacks-collection-stores` | `collection_id` | Collection site name, address, coordinator name, and owning email |
+| `winter-hacks-inventory` | `collection_id` and `supply` | Physical stock quantity by supply |
 
-The user record carries either personal volunteer fields or shelter facility fields. A delivery keeps a snapshot of the assigned supplies and destination. The frontend never receives password hashes or session tokens in JSON.
+A collection coordinator profile references its store by `collection_id`. Signup creates the profile and store in one transaction. The ID remains stable when the site name or address changes.
 
-A shelter request starts as `pending` and has no collection queue entry or inventory reservation. Its SQS publish record is written in the same transaction. The worker sets the request to `open` and links its collection store when a match commits. Pending requests can also record that stock or a driving route was unavailable.
+## Main table records
 
-Linked requests and queue entries are created together after checking physical stock against all ongoing and upcoming reservations. Canceling removes the reservation. When the assigned volunteer completes the delivery, one transaction deducts physical stock, deletes the queue entry, and marks the saved request completed. The earliest remaining entry becomes current. Reservations are derived from existing queue entries, including requests created before this inventory feature.
-
-## Collection stores and inventory
-
-| Table | Key | Fields |
+| Partition key | Sort key | Data |
 | --- | --- | --- |
-| `winter-hacks-collection-stores` | `collection_id` | Store name, street address, coordinator name, and owning coordinator email |
-| `winter-hacks-inventory` | `collection_id` and `supply` | The current quantity of each supply at the collection store |
+| `USER#<email>` | `PROFILE` | Email, password hash, role, contact information, and role-specific profile fields |
+| `USER#<shelter email>` | `REQUEST#<id>` | Items, status, shelter snapshot, timestamps, matching reason, retry attempt, and any selected store and volunteer delivery IDs |
+| `USER#<volunteer email>` | `DELIVERY#<id>` | Pickup, shelter, supplies, driving distance in kilometers, status, and linked shelter request key |
+| `COLLECTION#<collection ID>` | `REQUEST#<id>` | Active store queue entry with shelter snapshot, supplies, order, and road distance in meters for newer matches |
+| `COLLECTION#<collection ID>` | `QUEUE` | Revision used to detect changes during stock and queue updates |
+| `OUTBOX#SHELTER_REQUESTS` | `REQUEST#<id>` or `REQUEST#<id>#<attempt>` | Request ID, shelter account key, and attempt waiting to be published to SQS |
+| `SESSION#<token hash>` | `SESSION` | Account email and expiry |
+| `RATE#<scope>#<identifier hash>` | Time window | Authentication attempt count and expiry |
+| `SYSTEM#DEMO` | `SEED#COLLECTION` | Demo seed marker |
 
-The account profile references its store with `collection_id`. The ID is generated once during signup or demo seeding. A DynamoDB transaction creates each store and coordinator account together. DynamoDB does not declare relational foreign keys. Inventory writes use a transactional condition check to verify that the referenced store still exists and belongs to the account. Setting a quantity to zero keeps the supply listed as out of stock.
-## Local development
+On AWS, DynamoDB TTL uses `expiresAt` on the main table. The API also checks session expiry directly.
 
-From the repository root:
+## Requests and stock
+
+- **Pending** requests begin with a publish record and reserve no stock. A manual retry after three minutes writes a fresh publish record and increases the attempt number. The worker ignores older attempts.
+- **Assigned** requests are linked to one collection site and one volunteer delivery. The worker checks that the store can cover all supplies and writes all three records in one transaction. Older records may still carry the legacy `open` status.
+- **Available stock** is `max(0, physical stock − reserved stock)`. Reservations are the quantities in the current and upcoming collection deliveries. Inventory edits preserve those reservations. A stock quantity of zero keeps the item listed.
+- **Completed** means the assigned volunteer finished the delivery. The transaction deducts physical stock, removes the store queue entry, and updates both the shelter and volunteer records. The earliest remaining delivery becomes current. The shelter's active list excludes completed records.
+- A shelter can delete its pending, legacy open, or completed requests. Removing a queued legacy open request releases its reservation. Assigned requests stay in the delivery queue until completion.
+
+## DynamoDB Local
+
+Use the [local Windows setup](../README.md#run-locally-on-windows) and start Docker Desktop. Set `DYNAMODB_ENDPOINT_URL=http://localhost:8000` in `backend/.env`, and run the commands from the repository root.
 
 ```powershell
-Copy-Item backend/.env.example backend/.env
 docker compose -f database/compose.yaml up -d
 .\.venv\Scripts\python.exe -m database.setup
 ```
 
-Setup also seeds the three [demo accounts](../README.md#demo-accounts) on localhost unless you pass `--no-demo`. The default local endpoint is `http://localhost:8000` and the Compose service uses a named volume. Local credentials are placeholders. Expired sessions are rejected by the API even when expired entries remain in the local table.
+The container uses a named volume. Bootstrap creates the three tables and [demo records](../README.md#demo-accounts) the first time. Use `--no-demo` to provision a new local database without the demo accounts. This mode supports trying existing dashboards and deliveries. The new-request matching flow uses the AWS SQS queue and worker.
 
 ## Use AWS DynamoDB
 
-Remove `DYNAMODB_ENDPOINT_URL` from `backend/.env` and set `AWS_REGION` and `DYNAMODB_TABLE`. Configure AWS credentials through your deployment role or local AWS credential provider chain. Then run `python -m database.setup --cloud` deliberately to create the on-demand table and enable TTL on `expiresAt`. This can incur AWS charges.
+Leave `DYNAMODB_ENDPOINT_URL` unset and configure `AWS_REGION`, `DYNAMODB_TABLE`, and AWS credentials. If the tables already exist, both FastAPI and the worker can use them directly.
 
-The running API needs data-plane access to these tables for GetItem, PutItem, UpdateItem, DeleteItem, Query, Scan on the collection-store table, and the transactional condition checks and writes. Use separate, appropriately scoped provisioning permissions for table creation and TTL. The frontend's Amazon Location browser key cannot access DynamoDB.
+Use a provisioning identity to create new on-demand tables and enable TTL on the main table.
+
+```powershell
+.\.venv\Scripts\python.exe -m database.setup --cloud
+```
+
+The `--cloud` command creates tables and does not seed demo accounts. Runtime roles use the scoped permissions in the [backend guide](../backend/README.md#iam-permissions).
 
 ## Reset an AWS development database for a local demo
 
-The reset replaces all records in the three configured project tables in one transaction. It uses the AWS identity from your credentials profile and requires `dynamodb:Scan` in addition to the app's read and write permissions on those tables. Stop application writes before the reset. The command defaults to a dry run.
+**Applying this reset replaces every record in the three configured AWS tables.** Use it only on a dedicated demo database. Stop FastAPI and the worker first. The command verifies the AWS account and defaults to a dry run.
 
 ```powershell
-& "D:\Winter-Hacks-Dev\venv\Scripts\python.exe" -m database.reset_cloud_demo --account-id YOUR_AWS_ACCOUNT_ID
-& "D:\Winter-Hacks-Dev\venv\Scripts\python.exe" -m database.reset_cloud_demo --account-id YOUR_AWS_ACCOUNT_ID --apply winter-hacks
+.\.venv\Scripts\python.exe -m database.reset_cloud_demo --account-id YOUR_AWS_ACCOUNT_ID
+.\.venv\Scripts\python.exe -m database.reset_cloud_demo --account-id YOUR_AWS_ACCOUNT_ID --apply YOUR_BASE_TABLE_NAME
 ```
 
-The reset creates one account per role with password `123`. These credentials are for a private localhost demo. After a successful reset, set `ENABLE_LOCAL_CLOUD_DEMO=true` in your local `backend/.env` and run FastAPI on `127.0.0.1`. Leave the setting off in deployments. The local Docker database is unaffected.
+The reset checks the table schema and verifies the results after writing. It creates one account per role with the private demo password `123`. Set `ENABLE_LOCAL_CLOUD_DEMO=true` and run FastAPI on `127.0.0.1` to use those accounts. Keep that flag off for public deployments. The reset affects DynamoDB records. SQS messages already present still follow the queue's own retention and retry rules.
