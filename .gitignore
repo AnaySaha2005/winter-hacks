@@ -3,3 +3,7 @@ dist/
 .env*
 !.env.example
 *.local
+
+.venv/
+__pycache__/
+.pytest_cache/

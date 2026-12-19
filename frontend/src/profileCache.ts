@@ -1,10 +1,10 @@
-import { api, localSignupEnabled, type ProfileType, type Session } from './api'
+import { api, type ProfileType, type Session } from './api'
 
 export type VolunteerProfile = { name: string; phone: string; description: string }
 export type ShelterProfile = { shelterName: string; location: string; phone: string; description: string }
 export type AccountProfile = VolunteerProfile | ShelterProfile
 
-const cacheKey = localSignupEnabled ? 'myapp.local-dev.profile-cache' : 'myapp.account-profile'
+const cacheKey = 'myapp.account-profile'
 
 type CachedAccount = { email: string; role: ProfileType; profile: AccountProfile | null }
 

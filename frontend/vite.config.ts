@@ -3,7 +3,7 @@ import { defineConfig, loadEnv } from 'vite'
 
 export default defineConfig(({ mode, command, isPreview }) => {
   const env = loadEnv(mode, '.', ['MYAPP_', 'VITE_BACKEND_', 'VITE_AWS_LOCATION_'])
-  const target = env.MYAPP_BACKEND_URL?.trim()
+  const target = env.MYAPP_BACKEND_URL?.trim() || (command === 'serve' && !isPreview ? 'http://127.0.0.1:3001' : undefined)
   if (target) {
     const url = new URL(target)
     const localHttp = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
@@ -16,8 +16,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
   const proxy = target ? { '/backend': target } : undefined
   const region = env.VITE_AWS_LOCATION_REGION?.trim()
   const apiKey = env.VITE_AWS_LOCATION_API_KEY?.trim()
-  const mapsEnabled = backendEnabled || (command === 'serve' && !isPreview)
-  const locationConfig = mapsEnabled && region && /^[a-z]{2}(?:-[a-z0-9]+)+-\d+$/.test(region)
+  const locationConfig = backendEnabled && region && /^[a-z]{2}(?:-[a-z0-9]+)+-\d+$/.test(region)
     && apiKey?.startsWith('v1.public.') ? { region, apiKey } : null
 
   return {

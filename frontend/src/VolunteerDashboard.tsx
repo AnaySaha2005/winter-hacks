@@ -12,7 +12,7 @@ type Delivery = {
   shelter: { name: string; location: string }
 }
 
-type CurrentDelivery = Delivery & { pickupAddress: string }
+type CurrentDelivery = Delivery & { pickupAddress: string; items: { supply: string; quantity: number }[] }
 type DeliveryDetails = CurrentDelivery & { status: 'current' | 'upcoming' | 'completed' }
 type Deliveries = { current: CurrentDelivery | null; upcoming: Delivery[]; completed: Delivery[] }
 
@@ -178,6 +178,14 @@ function VolunteerRouteDetails({ delivery, points, pointsError }: {
           <div><dt>Source (pickup)</dt><dd>{delivery.source}<span>{delivery.pickupAddress}</span></dd></div>
           <div><dt>Destination</dt><dd>{delivery.shelter.name}<span>{delivery.shelter.location}</span></dd></div>
         </dl>
+        {delivery.items.length > 0 && (
+          <>
+            <h3 className="route-stops-heading">Supplies</h3>
+            <ul className="route-stops">
+              {delivery.items.map(({ supply, quantity }) => <li key={supply}>{supply} · {quantity}</li>)}
+            </ul>
+          </>
+        )}
         {delivery.status === 'current' && (
           <CompleteDeliveryButton id={delivery.id} onCompleted={() => window.location.replace('/dashboard')} />
         )}

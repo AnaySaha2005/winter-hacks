@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import CoordinatorDashboard from './CoordinatorDashboard'
 import { ProfileForm } from './ProfileForm'
 import { accountSession, cacheVerifiedProfile, cacheVerifiedSession, clearAccountCache, requestAccountProfile, type AccountProfile } from './profileCache'
-import { accountFlowAvailable, api, ApiError, localSignupEnabled, profileTypes, sessionExpiredEvent, type ProfileType, type Session } from './api'
+import { api, ApiError, backendEnabled, profileTypes, sessionExpiredEvent, type ProfileType, type Session } from './api'
 import VolunteerDashboard, { requestPathPrefix, VolunteerRequestPage } from './VolunteerDashboard'
 
 const navigation = [
@@ -23,7 +23,7 @@ function Home({ role }: { role: ProfileType | null }) {
     <section className="hero">
       <div className="hero-copy">
         <h1>Welcome to <span>myapp.</span></h1>
-        <p>{role ? descriptions[role] : accountFlowAvailable ? 'Create an account to get started, or sign in if you already have one.' : 'Explore how volunteers and shelter coordinators manage winter supply deliveries.'}</p>
+        <p>{role ? descriptions[role] : backendEnabled ? 'Create an account to get started, or sign in if you already have one.' : 'Explore how volunteers and shelter coordinators manage winter supply deliveries.'}</p>
         <div className="actions">
           {role ? (
             <a className="button primary" href="/dashboard">Open dashboard</a>
@@ -63,26 +63,28 @@ function PageCard({ title, description, children }: {
 }
 
 function AccountPage({ signup, onSignIn }: { signup: boolean; onSignIn?: (session: Session) => void }) {
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!onSignIn || busy) return
+    const form = event.currentTarget
+    const fields = new FormData(form)
+    const credentials = { email: fields.get('email'), password: fields.get('password') }
+    const payload = signup ? { ...credentials, role: fields.get('role'), phone: fields.get('phone') } : credentials
     setBusy(true)
     setStatus('')
     try {
-      const session = accountSession(await api<unknown>('/signin', {
+      const session = accountSession(await api<unknown>(signup ? '/signup' : '/signin', {
         method: 'POST',
-        body: JSON.stringify(localSignupEnabled ? { email } : { email, password }),
+        body: JSON.stringify(payload),
       }))
+      form.reset()
       onSignIn(session)
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Could not sign in.')
+      setStatus(error instanceof Error ? error.message : 'Could not open the account.')
     } finally {
-      setPassword('')
       setBusy(false)
     }
   }
@@ -90,35 +92,32 @@ function AccountPage({ signup, onSignIn }: { signup: boolean; onSignIn?: (sessio
   return (
     <PageCard
       title={signup ? 'Create an account' : 'Sign in to myapp'}
-      description={localSignupEnabled && onSignIn
-        ? 'Use volunteer@gmail.com or shelter@gmail.com. No password is needed for this local test.'
-        : !accountFlowAvailable ? 'The backend is not connected.'
-        : signup ? 'Accounts are created by the myapp administrator.'
-        : onSignIn ? 'Sign in with your email and password.' : 'You are already signed in.'}
+      description={!backendEnabled ? 'The backend is not connected.'
+        : !onSignIn ? 'You are already signed in.'
+        : signup ? 'Choose a role and create an account with your email and password.'
+        : 'Sign in with your email and password.'}
     >
-      {!accountFlowAvailable ? (
-        <>
-          <p>{signup ? 'Account creation' : 'Email and password sign-in'} will be available when a backend is connected.</p>
-        </>
-      ) : signup && !localSignupEnabled ? (
-        <p>Ask your administrator for a Volunteer or Shelter Coordinator account.</p>
+      {!backendEnabled ? (
+        <p>{signup ? 'Account creation' : 'Email and password sign-in'} will be available when a backend is connected.</p>
       ) : onSignIn ? (
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} key={String(signup)}>
+          <label>Email<input name="email" type="email" autoComplete="username" required maxLength={254} disabled={busy} /></label>
           <label>
-            Email
-            <input name="email" type={localSignupEnabled ? "text" : "email"} inputMode="email" autoComplete="username" required maxLength={254} disabled={busy} value={email} onChange={(event) => {
-              setEmail(event.target.value)
-              setStatus('')
-            }} />
+            Password
+            <input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'}
+              required minLength={signup ? 12 : 1} maxLength={256} disabled={busy} />
           </label>
-          {!localSignupEnabled && (
-            <label>
-              Password
-              <input name="password" type="password" autoComplete="current-password" required maxLength={256} disabled={busy} value={password} onChange={(event) => {
-                setPassword(event.target.value)
-                setStatus('')
-              }} />
-            </label>
+          {signup && (
+            <>
+              <label>Phone number<input name="phone" type="tel" autoComplete="tel" required maxLength={40} disabled={busy} /></label>
+              <label>Role
+                <select name="role" required disabled={busy} defaultValue="">
+                  <option value="" disabled>Select your role</option>
+                  <option value="volunteer">Volunteer</option>
+                  <option value="shelter-coordinator">Shelter Coordinator</option>
+                </select>
+              </label>
+            </>
           )}
           <button className="button primary" type="submit" disabled={busy}>
             {busy ? 'Opening account…' : signup ? 'Sign up' : 'Sign in'}
@@ -182,7 +181,7 @@ export default function App() {
   const [loadingProfile, setLoadingProfile] = useState(false)
   const [profileError, setProfileError] = useState('')
   const session = account?.session ?? null
-  const [checkingSession, setCheckingSession] = useState(accountFlowAvailable)
+  const [checkingSession, setCheckingSession] = useState(backendEnabled)
   const [signingOut, setSigningOut] = useState(false)
   const [notice, setNotice] = useState('')
   const role = session?.role ?? null
@@ -197,7 +196,7 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (!accountFlowAvailable) return
+    if (!backendEnabled) return
 
     function expireSession() {
       clearAccountCache()
@@ -210,7 +209,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (!accountFlowAvailable) {
+    if (!backendEnabled) {
       clearAccountCache()
       return
     }
@@ -275,7 +274,7 @@ export default function App() {
     '/dashboard': {
       title: 'Dashboard | myapp',
       content: role === 'volunteer' ? <VolunteerDashboard /> : role === 'shelter-coordinator' ? <CoordinatorDashboard /> : (
-        <PageCard title="Dashboard" description={accountFlowAvailable ? 'Sign in to open your dashboard.' : 'Dashboards will be available when a backend is connected.'}>
+        <PageCard title="Dashboard" description={backendEnabled ? 'Sign in to open your dashboard.' : 'Dashboards will be available when a backend is connected.'}>
           <a className="button primary" href="/signin">Sign in</a>
         </PageCard>
       ),
@@ -306,7 +305,7 @@ export default function App() {
     },
     '/signup': {
       title: 'Sign up | myapp',
-      content: <AccountPage signup onSignIn={localSignupEnabled && !signedIn ? signedInSuccessfully : undefined} />,
+      content: <AccountPage signup onSignIn={signedIn ? undefined : signedInSuccessfully} />,
     },
     '/signin': {
       title: 'Sign in | myapp',
@@ -351,7 +350,6 @@ export default function App() {
         </div>
       </header>
       <main className={path === '/' ? 'site-main home-main' : 'site-main'}>
-        {localSignupEnabled && signedIn && <p className="session-notice">Local test account · {role && profileTypes[role]} · No backend storage</p>}
         {notice && <p className="session-notice" role="alert">{notice}</p>}
         {checkingSession ? <PageCard title="myapp" description="Checking your session…" /> : page.content}
       </main>

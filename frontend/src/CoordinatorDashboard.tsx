@@ -16,10 +16,10 @@ const supplies = [
 
 type Supply = (typeof supplies)[number]
 type RequestItem = { supply: Supply; quantity: number }
-type SupplyRequest = { id: number; items: RequestItem[] }
+type SupplyRequest = { id: string; items: RequestItem[]; status: 'open' | 'assigned' | 'completed' }
 type OngoingRequests = {
   shelter: { shelterName: string; location: string } | null
-  requests: { id: number; itemCount: string }[]
+  requests: { id: string; itemCount: string }[]
 }
 
 function isRequestItem(value: unknown): value is RequestItem {
@@ -31,8 +31,8 @@ function isRequestItem(value: unknown): value is RequestItem {
     && quantity > 0
 }
 
-function requestLabel(id: number) {
-  return '#' + String(id).padStart(3, '0')
+function requestLabel(id: string) {
+  return '#' + id.slice(0, 8).toUpperCase()
 }
 
 
@@ -86,7 +86,7 @@ export default function CoordinatorDashboard() {
     }
   }
 
-  async function deleteRequest(id: number) {
+  async function deleteRequest(id: string) {
     if (busy) return
     setBusy(true)
     try {
@@ -177,7 +177,7 @@ export default function CoordinatorDashboard() {
           <h2 id="saved-requests-heading">Saved requests</h2>
           {newestFirst.length === 0 ? <p>No requests yet.</p> : (
             <ol className="request-list">
-              {newestFirst.map(({ id, items }) => (
+              {newestFirst.map(({ id, items, status: requestStatus }) => (
                 <li key={id}>
                   <div className="saved-request-header">
                     <h3>Request {requestLabel(id)}</h3>
@@ -185,7 +185,7 @@ export default function CoordinatorDashboard() {
                       className="button secondary delete-request"
                       type="button"
                       aria-label={'Delete request ' + requestLabel(id)}
-                      disabled={busy}
+                      disabled={busy || requestStatus === 'assigned'}
                       onClick={() => deleteRequest(id)}
                     >Delete</button>
                   </div>
@@ -197,6 +197,13 @@ export default function CoordinatorDashboard() {
                       </div>
                     ))}
                   </dl>
+                  <p className="supply-request-status">{requestStatus === 'assigned' ? 'Assigned' : requestStatus === 'completed' ? 'Completed' : 'Open'}</p>
+                  {requestStatus === 'open' && (
+                    <AssignmentForm requestId={id} onAssigned={() => {
+                      setSavedRequests((current) => current?.map((request) => request.id === id ? { ...request, status: 'assigned' } : request) ?? [])
+                      refreshOngoing()
+                    }} />
+                  )}
                 </li>
               ))}
             </ol>
@@ -205,5 +212,49 @@ export default function CoordinatorDashboard() {
         </section>
       </div>
     </div>
+  )
+}
+
+function AssignmentForm({ requestId, onAssigned }: { requestId: string; onAssigned: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function assign(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy) return
+    const fields = new FormData(event.currentTarget)
+    setBusy(true)
+    setError('')
+    try {
+      await api('/assign_delivery', {
+        method: 'POST',
+        body: JSON.stringify({
+          requestId,
+          volunteerEmail: fields.get('volunteerEmail'),
+          source: fields.get('source'),
+          pickupAddress: fields.get('pickupAddress'),
+          distance: fields.get('distance'),
+        }),
+      })
+      onAssigned()
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not assign the delivery.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <details className="assignment-form">
+      <summary>Assign delivery</summary>
+      <form onSubmit={assign}>
+        <label>Volunteer email<input name="volunteerEmail" type="email" required disabled={busy} /></label>
+        <label>Pickup name<input name="source" required maxLength={100} disabled={busy} /></label>
+        <label>Pickup address<input name="pickupAddress" required maxLength={250} disabled={busy} /></label>
+        <label>Estimated distance (km)<input name="distance" type="number" min={0} max={50000} step=".01" required disabled={busy} /></label>
+        <button className="button primary" type="submit" disabled={busy}>{busy ? 'Assigning…' : 'Assign delivery'}</button>
+        {error && <p role="alert">{error}</p>}
+      </form>
+    </details>
   )
 }

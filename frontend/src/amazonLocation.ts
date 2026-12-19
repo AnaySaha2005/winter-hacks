@@ -1,5 +1,3 @@
-import { backendEnabled, localSignupEnabled } from './api'
-
 export type Coordinates = [longitude: number, latitude: number]
 
 type LocationServiceConfig = { region: string; apiKey: string }
@@ -13,7 +11,7 @@ export type DeliveryRoute = {
 }
 
 declare const __MYAPP_AWS_LOCATION_CONFIG__: LocationServiceConfig | null
-export const locationConfig = backendEnabled || localSignupEnabled ? __MYAPP_AWS_LOCATION_CONFIG__ : null
+export const locationConfig = __MYAPP_AWS_LOCATION_CONFIG__
 
 function serviceUrl(config: LocationServiceConfig, service: 'places' | 'routes' | 'maps', path: string) {
   const url = new URL(path, 'https://' + service + '.geo.' + config.region + '.amazonaws.com')

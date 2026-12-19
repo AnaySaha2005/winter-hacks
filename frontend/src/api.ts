@@ -3,9 +3,6 @@ import { useEffect, useState } from 'react'
 declare const __MYAPP_BACKEND_ENABLED__: boolean
 
 export const backendEnabled = __MYAPP_BACKEND_ENABLED__
-export const localSignupEnabled = import.meta.env.DEV && !backendEnabled
-  && typeof window !== 'undefined' && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
-export const accountFlowAvailable = backendEnabled || localSignupEnabled
 export const sessionExpiredEvent = 'myapp:session-expired'
 
 export const profileTypes = {
@@ -23,12 +20,6 @@ export class ApiError extends Error {
 }
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
-  // Local development bypasses the network. The production backend contract stays intact.
-  if (import.meta.env.DEV && localSignupEnabled) {
-    const { localRequest } = await import('./localDevData')
-    options.signal?.throwIfAborted()
-    return localRequest(path, options) as T
-  }
   if (!backendEnabled) throw new ApiError(503, 'The backend is not connected.')
   if (!window.isSecureContext) throw new ApiError(0, 'Use HTTPS to connect to the backend outside localhost.')
   let response: Response
@@ -44,7 +35,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     if (options.signal?.aborted) throw error
     throw new Error('Could not connect to the myapp server.')
   }
-  if (response.status === 401 && !['/signin', '/session'].includes(path)) {
+  if (response.status === 401 && !['/signin', '/signup', '/session'].includes(path)) {
     window.dispatchEvent(new Event(sessionExpiredEvent))
   }
   const data = await response.json().catch(() => null)
