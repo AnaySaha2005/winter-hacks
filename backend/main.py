@@ -80,6 +80,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health():
         return {"ok": True}
 
+    from fastapi import Depends
+    from backend.auth import get_account
+    from backend.planner import router as planner
+    app.include_router(planner, prefix="/backend", dependencies=[Depends(get_account)])
     app.include_router(auth_router)
     app.include_router(dashboard_router)
     app.include_router(collection_router)
