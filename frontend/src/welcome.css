@@ -86,3 +86,95 @@
   .route-demo { padding: 1rem; }
   .trip-head { flex-wrap: wrap; }
 }
+
+@font-face {
+  font-family: "DM Sans";
+  src: url('/fonts/dm-sans-latin-wght-normal.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: Fraunces;
+  src: url('/fonts/fraunces-latin-600-italic.woff2') format('woff2');
+  font-weight: 600;
+  font-style: italic;
+  font-display: swap;
+}
+:root { font-family: "DM Sans", system-ui, sans-serif; }
+.hero em, .team em, .route-demo em, .initials {
+  font: italic 600 1em/1 Fraunces, Georgia, serif;
+  letter-spacing: -.055em;
+}
+.route-demo em { color: #a9e4ff; }
+.team em { color: var(--blue); }
+.hero h1 { font-size: min(12.7cqi, 4.6rem); }
+.hero-copy, .team, .site-header { position: relative; }
+.site-main {
+  position: relative;
+  isolation: isolate;
+  background: radial-gradient(ellipse at 30% 18%, #fafcff 4%, transparent 55%),
+    linear-gradient(150deg, #d9edff, #edf6ff 54%, #d3e7ff);
+  padding-bottom: 5.5rem;
+}
+.snow { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: -1; }
+.snow i, .snow-switch i {
+  display: inline-block;
+  width: 1em; height: 1em;
+  background: linear-gradient(currentColor,currentColor) center / 12% 100% no-repeat;
+  position: relative;
+}
+.snow i::before, .snow i::after, .snow-switch i::before, .snow-switch i::after {
+  position: absolute; inset: 0; content: ''; background: inherit; transform: rotate(60deg);
+}
+.snow i::after, .snow-switch i::after { transform: rotate(-60deg); }
+.snow i {
+  position: absolute; top: -2rem; color: #579bec; opacity: .33;
+  animation: snowfall 20s linear infinite;
+}
+.snow i:nth-child(even) { color: white; opacity: .94; }
+.snow i:nth-child(3n) { background: currentColor; border-radius: 50%; width: .32em; height: .32em; }
+.snow i:nth-child(3n)::before, .snow i:nth-child(3n)::after { display: none; }
+@keyframes snowfall {
+  from { top: -2rem; transform: translateX(-15px) rotate(0deg); }
+  to { top: 100%; transform: translateX(28px) rotate(240deg); }
+}
+.snow-switch {
+  position: absolute; bottom: 1.15rem; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: .45rem; padding: .6rem 1rem;
+  border: 1px solid #b8cfee; border-radius: 2rem; background: #ffffffdb;
+  color: #204583; font-size: .84rem; cursor: pointer;
+}
+@media (prefers-reduced-motion: reduce) {
+  .snow i { animation: none; top: 12%; }
+  .snow i:nth-child(2n) { top: 37%; }
+  .snow i:nth-child(3n) { top: 68%; }
+  .snow i:nth-child(5n) { top: 86%; }
+}
+.winter-truck { position: relative; padding: .3rem; border-radius: 12px; background: #e1f0ff; }
+.winter-truck::before { content: ''; position: absolute; top: 4px; right: 9px; width: 4px; height: 4px; background: white; border-radius: 50%; box-shadow: -8px 3px white, 5px 7px white; }
+.winter-avatar { position: relative; font-size: 1.55rem; }
+.winter-avatar::after {
+  content: ''; width: 1.5rem; height: 1.5rem; position: absolute; bottom: -2px; right: -6px;
+  background: #fff url('/truck.png') center / 90% auto no-repeat; border-radius: 50%; border: 1px solid #ccdef5;
+}
+.people article + article .winter-avatar::after { filter: hue-rotate(-40deg); }
+.scores { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: .93rem; font-variant-numeric: tabular-nums; }
+.scores th, .scores td { padding: .5rem 0; text-align: right; border-bottom: 1px solid #ffffff3b; }
+.scores th:first-child { text-align: left; }
+.scores thead { color: #b6d6ff; }
+.route-demo summary { cursor: pointer; font-size: .95rem; color: #bcdeff; }
+.route-demo details p { font-size: .92rem; }
+.route-demo .demo-intro, .trip-panel { min-width: 0; }
+@media (max-width: 850px) {
+  .scores { font-size: .8rem; }
+  .route-demo { grid-template-columns: minmax(0,1fr); gap: 1.5rem; }
+}
+@media (max-width: 460px) {
+  .snow i:nth-child(n+23) { display: none; }
+  .winter-truck .brand-mark { width: 2rem; }
+  .brand { font-size: 1.13rem; }
+}
+@media (max-width: 355px) {
+  .scores { font-size: .72rem; }
+  .nav-shell { gap: .2rem; }
+}

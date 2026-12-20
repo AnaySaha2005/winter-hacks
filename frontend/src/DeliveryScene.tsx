@@ -5,7 +5,7 @@ const poster = import.meta.env.BASE_URL + 'delivery-loop-poster.webp'
 type Playback = ReturnType<typeof import('./deliveryAnimation').createDeliveryAnimation>
 
 export function TruckIcon() {
-  return <img className="brand-mark" src={truckImage} alt="" width="42" height="28" />
+  return <span className="winter-truck" aria-hidden="true"><img className="brand-mark" src={truckImage} alt="" width="42" height="28" /></span>
 }
 
 export default function DeliveryScene() {

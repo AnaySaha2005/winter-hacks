@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import toast from 'react-hot-toast'
 import CoordinatorDashboard from './CoordinatorDashboard'
 import DeliveryScene, { TruckIcon } from './DeliveryScene'
+import Snow from './Snow'
 import RouteDemo from './RouteDemo'
 import CollectionDashboard from './CollectionDashboard'
 import { ProfileForm } from './ProfileForm'
@@ -159,12 +160,12 @@ function ContactPage() {
   return (
     <section className="team">
       <span className="kicker">HelpingWheel</span>
-      <h1>Contact the team</h1>
+      <h1>Contact the <em>team</em></h1>
       <p>Have a question about a delivery or spotted a problem with a route? Email either of us.</p>
       <div className="people">
         {team.map(({ name, email }) => (
           <article key={email}>
-            <span className="initials" aria-hidden="true">{name.split(' ').map(part => part[0]).join('')}</span>
+            <span className="initials winter-avatar" aria-hidden="true">{name.split(' ').map(part => part[0]).join('')}</span>
             <h2>{name}</h2>
             <a className="address" href={'mailto:' + email}>{email}</a>
             <a className="button primary" href={`mailto:${email}?subject=HelpingWheel%20inquiry`}>Email {name.split(' ')[0]}</a>
@@ -180,13 +181,15 @@ const pages: Record<string, { title: string; content: ReactNode }> = {
   '/about': {
     title: 'About | HelpingWheel',
     content: (
-      <PageCard title="About HelpingWheel" description="HelpingWheel connects shelters that need winter supplies with collection sites and volunteers who deliver them.">
+      <PageCard title="About HelpingWheel" description="A shelter may need blankets tonight while a collection centre across Kolkata already has them. HelpingWheel brings the request, available stock and volunteer delivery together in one place.">
         <h2>How a delivery works</h2>
         <ol className="process">
           <li>A shelter coordinator lists the supplies and quantities needed.</li>
           <li>HelpingWheel checks which collection centres can fill the request and compares routes.</li>
           <li>A volunteer picks up the supplies, follows the saved route and confirms delivery.</li>
         </ol>
+        <h2>Why the route matters</h2>
+        <p>Two roads to the same shelter can have very different air quality. Our Kolkata demo compares the shortest drive with a route that avoids the highest estimated pollution levels. Explore the checkpoints to see where conditions change along the way.</p>
         <a className="button primary" href="/#route-demo">Explore a sample route</a>
       </PageCard>
     ),
@@ -405,6 +408,7 @@ export default function App() {
         </div>
       </header>
       <main className={path === '/' ? 'site-main home-main' : 'site-main'}>
+        <Snow />
         {checkingSession ? <PageCard title="HelpingWheel" description="Checking your session…" /> : page.content}
       </main>
       <footer className="site-footer"><p>HelpingWheel &nbsp; · &nbsp; <a href="/contact">Contact the team</a></p></footer>

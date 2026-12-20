@@ -109,7 +109,7 @@ export default function CoordinatorDashboard() {
   function toggleSupply(supply: Supply, selected: boolean) {
     setQuantities((current) => {
       const next = { ...current }
-      if (selected) next[supply] = ''
+      if (selected) next[supply] = '1'
       else delete next[supply]
       return next
     })
@@ -232,7 +232,7 @@ export default function CoordinatorDashboard() {
       <div className="dashboard-panels">
         <section className="page-card dashboard-card" aria-labelledby="request-heading">
           <h2 id="request-heading">Request winter supplies</h2>
-          <p>Select what your shelter needs and enter a quantity for each item.</p>
+          <p>Each selected item starts at 1. Change the quantity before submitting.</p>
           <form onSubmit={addRequest}>
             <fieldset className="supply-list" disabled={busy}>
               <legend>Winter supplies</legend>
@@ -260,7 +260,7 @@ export default function CoordinatorDashboard() {
                           onChange={(event) => {
                             const value = event.target.value
                             setQuantities((current) => ({ ...current, [supply]: value }))
-                                                  }}
+                          }}
                         />
                       </label>
                     )}
