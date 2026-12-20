@@ -1,8 +1,7 @@
-import { useEffect, useState } from 'react'
-import { calculateDrivingDistance, locationConfig } from './amazonLocation'
 import { dashboardRefreshMs, useServerData } from './api'
 import type { Supply } from './supplies'
 import DetailList from './DetailList'
+import { deliveryPath } from './route_planner/deliveryPath'
 
 type Facility = { name: string; location: string }
 type Delivery = { id: string; shelter: Facility; distanceKm?: number | null; items: { supply: Supply; quantity: number }[] }
@@ -12,35 +11,16 @@ function formattedDistance(distance: number) {
   return distance.toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' km driving'
 }
 
-function DeliveryDistance({ origin, destination }: { origin: string; destination: string }) {
-  const [distance, setDistance] = useState<number | null>()
-  const config = locationConfig
-
-  useEffect(() => {
-    if (!config) return
-    const controller = new AbortController()
-    calculateDrivingDistance(config, origin, destination, controller.signal)
-      .then(setDistance)
-      .catch(() => {
-        if (!controller.signal.aborted) setDistance(null)
-      })
-    return () => controller.abort()
-  }, [config, destination, origin])
-
-  if (!config || distance === null) return <span>Driving distance unavailable</span>
-  if (distance === undefined) return <span>Calculating driving distance…</span>
-  return <span>{formattedDistance(distance)}</span>
-}
-
 function DeliverySummary({ delivery, origin, horizontal = false }: { delivery: Delivery; origin: Facility; horizontal?: boolean }) {
   const destination = delivery.shelter.location
-  const distance = delivery.distanceKm == null
-    ? <DeliveryDistance key={JSON.stringify([origin.location, destination])} origin={origin.location} destination={destination} />
-    : formattedDistance(delivery.distanceKm)
+  const distance = delivery.distanceKm == null ? 'See saved route' : formattedDistance(delivery.distanceKm)
 
   return (
-    <article className="delivery-card collection-delivery-card">
-      <h3>Request ID: #{delivery.id.slice(0, 8).toUpperCase()}</h3>
+    <a className="delivery-card collection-delivery-card delivery-request-link" href={deliveryPath(delivery.id)}>
+      <div className="delivery-card-header">
+        <h3>Request ID: #{delivery.id.slice(0, 8).toUpperCase()}</h3>
+        <span>View delivery map <span aria-hidden="true">→</span></span>
+      </div>
       <DetailList wide={horizontal} items={[
         { label: 'Collection site', value: origin.name },
         { label: 'Pickup address', value: origin.location },
@@ -54,7 +34,7 @@ function DeliverySummary({ delivery, origin, horizontal = false }: { delivery: D
           label: supply, value: quantity.toLocaleString(),
         }))} />
       </div>
-    </article>
+    </a>
   )
 }
 

@@ -16,12 +16,17 @@ from backend.main import create_app
 from backend.matching import assign_request, match_request
 from backend.models import RoutePoint
 from backend.request_queue import OUTBOX, RETRY_COOLDOWN_NS, RequestJob, publish_requests
-from backend.road_distance import RoadDistances
+from backend.road_distance import NoRoadRoute, RoadDistances
 from backend.worker import process_message
 from route_planner.dispatch import Estimate
 from database.collections import collection_item, collection_queue
+from database.deliveries import delivery_key, get_delivery
+from database.migrate_deliveries import migrate_deliveries
+from route_planner.saved_routes import pack_plan
 from database.demo import DEMO_PASSWORD, DEMO_ROLES, seed_demo
-from database.reset_cloud_demo import CLOUD_DEMO_PASSWORD, replace_records, replacement_records, scan_tables
+from database.reset_cloud_demo import (
+    CLOUD_DEMO_PASSWORD, CLOUD_DEMO_ROLES, replace_records, replacement_records, scan_tables,
+)
 from database.setup import create_tables
 from database.store import Store, account_key, encode, get_store
 
@@ -248,7 +253,11 @@ def test_collection_queue_advances_after_volunteer_completion(clients, previousl
     assert collection.post("/backend/complete_delivery", json={"id": delivery_id}).status_code == 403
     assert volunteer.post("/backend/complete_delivery", json={"id": second}).status_code == 409
     if previously_completed:
-        store.update(account_key("volunteer@example.com"), "DELIVERY#" + delivery_id, {"status": "completed"})
+        store.client.update_item(
+            TableName=store.deliveries_table, Key=delivery_key(first),
+            UpdateExpression="SET #status = :completed", ExpressionAttributeNames={"#status": "status"},
+            ExpressionAttributeValues=encode({":completed": "completed"}),
+        )
         assert collection.get("/backend/collection_deliveries").json()["current"]["id"] == first
 
     volunteer_completed = volunteer.post("/backend/complete_delivery", json={"id": delivery_id})
@@ -402,8 +411,79 @@ def test_sqs_matching_uses_combined_score_and_rechecks_stock_before_reserving(cl
         "ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible",
     ])["Attributes"] == {"ApproximateNumberOfMessages": "0", "ApproximateNumberOfMessagesNotVisible": "0"}
     assert [row["id"] for row in collection_queue(store, collection_ids["Next nearest"])] == [request_id]
-    assert [row["id"] for row in store.query(account_key("volunteer@example.com"), "DELIVERY#")] == [request_id]
+    assert [row["request_id"] for row in store.query(account_key("volunteer@example.com"), "DELIVERY#")] == [request_id]
     assert attempts == ["Farthest", "Next nearest"]
+
+
+def test_concurrent_matching_balances_volunteers_across_collection_stores(clients, monkeypatch):
+    shelter, volunteer, _, store = clients
+    shelter_email = "shelter@example.com"
+    volunteers = ("volunteer-a@example.com", "volunteer-b@example.com", "volunteer-c@example.com")
+    signup(shelter, shelter_email, "shelter-coordinator")
+    for email in volunteers:
+        signup(volunteer, email, "volunteer")
+        assert volunteer.post("/backend/logout").status_code == 200
+    assert shelter.put("/backend/shelter_profile", json={
+        "shelterName": "Example Shelter", "location": "Shelter address", "phone": "555", "description": "",
+    }).status_code == 200
+
+    collections = {}
+    for name in ("East", "West"):
+        collection = collection_item("store@example.com", {
+            "storeName": name, "coordinatorName": "Example Coordinator", "location": name,
+        })
+        collection_id = collection["collection_id"]
+        collections[name] = collection_id
+        store.client.put_item(TableName=store.collections_table, Item=encode(collection))
+        store.client.put_item(TableName=store.inventory_table, Item=encode({
+            "collection_id": collection_id, "supply": "Blankets", "quantity": 10,
+        }))
+
+    jobs = []
+    for _ in range(7):
+        response = shelter.post("/backend/add_request", json={"items": [{"supply": "Blankets", "quantity": 1}]})
+        assert response.status_code == 202, response.text
+        jobs.append(RequestJob(requestId=response.json()["id"], shelterKey=account_key(shelter_email)))
+
+    def prefer_east(points):
+        return 1000 if points[0].position == "East" else 2000
+
+    def prefer_west(points):
+        return 1000 if points[0].position == "West" else 2000
+
+    east_attempts = []
+
+    def interleave_workers(storage, item, candidate, chosen):
+        if item["id"] == jobs[0].requestId and not east_attempts:
+            east_attempts.append(chosen.key)
+            match_request(store, jobs[1], prefer_west)
+            assert not assign_request(storage, item, candidate, chosen)
+            return False
+        if item["id"] == jobs[0].requestId:
+            east_attempts.append(chosen.key)
+        return assign_request(storage, item, candidate, chosen)
+
+    monkeypatch.setattr("backend.matching.assign_request", interleave_workers)
+    match_request(store, jobs[0], prefer_east)
+    for job in jobs[2:]:
+        match_request(store, job, prefer_east)
+    match_request(store, jobs[1], prefer_west)
+
+    assert east_attempts == [account_key(volunteers[0]), account_key(volunteers[1])]
+    assert get_delivery(store, jobs[0].requestId)["collection_id"] == collections["East"]
+    assert get_delivery(store, jobs[1].requestId)["collection_id"] == collections["West"]
+    assert [
+        len(list(store.query(account_key(email), "DELIVERY#"))) for email in volunteers
+    ] == [3, 2, 2]
+
+    assert volunteer.post("/backend/signin", json={"email": volunteers[0], "password": PASSWORD}).status_code == 200
+    active = volunteer.get("/backend/volunteer_requests").json()
+    revision = store.get("VOLUNTEERS#STANDARD", "WORKLOAD")["revision"]
+    assert volunteer.post("/backend/complete_delivery", json={"id": active["current"]["id"]}).status_code == 200
+    new_revision = store.get("VOLUNTEERS#STANDARD", "WORKLOAD")["revision"]
+    assert new_revision != revision
+    assert volunteer.post("/backend/complete_delivery", json={"id": active["current"]["id"]}).status_code == 200
+    assert store.get("VOLUNTEERS#STANDARD", "WORKLOAD")["revision"] == new_revision
 
 
 def test_matching_waits_for_a_volunteer_in_the_shelter_account_cohort(clients):
@@ -605,7 +685,14 @@ def test_demo_account_cannot_sign_in_outside_local_development(clients):
         })
         assert response.status_code == 401
 
-def test_cloud_demo_reset_replaces_records_and_only_allows_loopback(clients):
+def test_cloud_demo_reset_replaces_records_and_only_allows_loopback(clients, monkeypatch):
+    import time
+    from collections import Counter
+
+    now = time.time()
+    monkeypatch.setattr("database.reset_cloud_demo.latest_cpcb_aqi", lambda: {
+        "cpcb_aqi": [(22.55, 88.35, 88, now - 60)], "cpcb_subindex": [],
+    })
     _, _, existing, store = clients
     signup(existing, "existing@example.com", "volunteer")
     assert seed_demo(store)
@@ -620,12 +707,36 @@ def test_cloud_demo_reset_replaces_records_and_only_allows_loopback(clients):
     cloud.dependency_overrides[get_store] = lambda: store
 
     with TestClient(cloud, base_url=ORIGIN, headers={"Origin": ORIGIN}, client=("127.0.0.1", 50001)) as client:
-        for email, role in DEMO_ROLES.items():
+        assert Counter(CLOUD_DEMO_ROLES.values()) == {
+            "volunteer": 3, "shelter-coordinator": 3, "collection-coordinator": 3,
+        }
+        for email, role in CLOUD_DEMO_ROLES.items():
             login = client.post("/backend/signin", json={"email": email, "password": CLOUD_DEMO_PASSWORD})
             assert login.json()["role"] == role
             assert client.get("/backend/session").json()["role"] == role
+            if role == "shelter-coordinator":
+                requests = client.get("/backend/saved_requests").json()
+                assert Counter(item["status"] for item in requests) == {"assigned": 2, "pending": 1}
+                active = client.get("/backend/ongoing_requests").json()["requests"]
+                assert {item["deliveryStatus"] for item in active} == {"ongoing", "upcoming"}
+                ids = [item["id"] for item in active]
+            else:
+                endpoint = "/backend/volunteer_requests" if role == "volunteer" else "/backend/collection_deliveries"
+                deliveries = client.get(endpoint).json()
+                assert deliveries["current"]
+                assert len(deliveries["upcoming"]) == 1
+                ids = [deliveries["current"]["id"], deliveries["upcoming"][0]["id"]]
+            for id in ids:
+                response = client.get("/backend/route_plan", params={"id": id})
+                assert response.status_code == 200, response.text
+                assert response.json()["mode"] == "cpcb_aqi"
+                assert response.json()["route"]["lines"][0]
+        monitored = client.get("/backend/aqi_checkpoints").json()
+        assert monitored["mode"] == "cpcb_aqi"
+        assert monitored["checkpoints"][0]["estimate"] == 88
+        assert monitored["checkpoints"][0]["latitude"] == 22.5584703
     with TestClient(cloud, base_url=ORIGIN, headers={"Origin": ORIGIN}, client=("192.0.2.5", 50002)) as client:
-        denied = client.post("/backend/signin", json={"email": "volunteer@example.com", "password": CLOUD_DEMO_PASSWORD})
+        denied = client.post("/backend/signin", json={"email": "volunteer1@example.com", "password": CLOUD_DEMO_PASSWORD})
         assert denied.status_code == 401
 
 
@@ -653,8 +764,14 @@ def test_dispatch_plan_and_shared_readings(clients,monkeypatch):
     monkeypatch.setattr(g,'snapshot',None)
     match_request(store,RequestJob(requestId=req,shelterKey=account_key("shelter@example.com")),measurement("us-east-1"))
     url='/backend/route_plan?id='+req
-    assert other.get(url).status_code==404
-    result=volunteer.get(url).json()
+    assert get_delivery(store, req, include_route=True)["route_plan"]
+    assert store.get("ROUTE#" + req, "PLAN") is None
+    assert other.get(url).status_code == 404
+    result = volunteer.get(url).json()
+
+    publish(store, [(22.558, 88.35, 220, time()), (22.58, 88.37, 5, time())])
+    monkeypatch.setattr("route_planner.delivery.best_path", Mock(side_effect=AssertionError("Recalculated a saved trip")))
+    assert volunteer.get(url).json() == result
     assert result["assigned_mode"]==result["mode"]=="openaq_pm25_ug_m3"
     assert result["assigned_score"]==result["score"]
     assert result["checkpoints"][1]['at_m']==1000
@@ -662,8 +779,8 @@ def test_dispatch_plan_and_shared_readings(clients,monkeypatch):
     assert volunteer.post('/backend/path',json={"source":"C01","destination":"S02"}).status_code==200
 
 
-@pytest.mark.parametrize("live", [False, True])
-def test_hourly_snapshot_is_published_without_routes_and_shared(clients, monkeypatch, live):
+@pytest.mark.parametrize("cpcb", [False, True])
+def test_hourly_snapshot_is_published_without_routes_and_shared(clients, monkeypatch, cpcb):
     import asyncio
     from threading import Lock
     from types import SimpleNamespace
@@ -683,14 +800,14 @@ def test_hourly_snapshot_is_published_without_routes_and_shared(clients, monkeyp
     def latest():
         requests.append(now)
         return {
-            "pm25": [(22.55, 88.35, len(requests) * 10, now - 60)],
-            "pm10": [(22.55, 88.35, len(requests) * 20, now - 60)],
+            "cpcb_aqi": [(22.55, 88.35, len(requests) * 10, now - 60)],
+            "cpcb_subindex": [],
         }
 
     def read_snapshot():
-        if live:
-            return observations.fetch_live_conditions(store)
-        return observations.fetch_hourly_snapshot(store, live=False)
+        if cpcb:
+            return observations.fetch_cpcb_snapshot(store)
+        return observations.fetch_demo_snapshot(store)
 
     async def advance_clock(wait, *, timeout):
         nonlocal now
@@ -698,33 +815,33 @@ def test_hourly_snapshot_is_published_without_routes_and_shared(clients, monkeyp
         delays.append(timeout)
         if len(delays) == 1:
             first = read_snapshot()
-            assert first is not None and first[0] == start
+            assert first is not None and first[1] == start
             now += timeout
             raise TimeoutError
         stop.set()
 
-    monkeypatch.setattr(observations, "latest_particles", latest)
-    monkeypatch.setattr(observations, "latest_weather", lambda: {
-        "visibility": [(22.55, 88.35, 2000 / len(requests), now)],
-        "precipitation": [(22.55, 88.35, 2.0, now)],
-    })
+    monkeypatch.setattr(observations, "latest_cpcb_aqi", latest)
     monkeypatch.setattr(observations, "time", SimpleNamespace(time=lambda: now))
     monkeypatch.setattr(observations, "asyncio", SimpleNamespace(
         to_thread=asyncio.to_thread, wait_for=advance_clock,
     ))
-    asyncio.run(observations.run_air_publisher(store, stop, live=live))
+    asyncio.run(observations.run_air_publisher(store, stop, cpcb=cpcb))
     assert delays == [interval - 7, interval]
 
     snapshot = read_snapshot()
-    assert snapshot is not None and snapshot[0] == start + interval
-    if live:
-        observations.publish_live(store, now)
+    assert snapshot is not None and snapshot[1] == start + interval
+    if cpcb:
+        observations.publish_cpcb(store, now)
         assert requests == [start + 7, start + interval]
+        checkpoint_view = observations.checkpoint_snapshot(store)
+        assert checkpoint_view["publishedAt"] == start + interval
+        assert len(checkpoint_view["checkpoints"]) > 0
+        assert all(checkpoint["estimate"] == 20 for checkpoint in checkpoint_view["checkpoints"])
     else:
         observations.publish_demo(store, start + 10)
     assert read_snapshot() == snapshot
 
-    monkeypatch.setenv("AIR_MODE", "shared_live" if live else "shared_demo")
+    monkeypatch.setenv("AIR_MODE", "shared_cpcb" if cpcb else "shared_demo")
     monkeypatch.setattr(observations, "get_store", lambda: store)
     snapshots = []
     for _ in range(2):
@@ -735,27 +852,23 @@ def test_hourly_snapshot_is_published_without_routes_and_shared(clients, monkeyp
         selected = graph.current()
         assert graph.current() is selected
         snapshots.append(selected)
-    expected_mode = "visibility_and_haze" if live else "simulated_aqi"
+    expected_mode = "cpcb_aqi" if cpcb else "simulated_aqi"
     assert snapshots[0][0] == snapshots[1][0] == expected_mode
     assert snapshots[0][3] == snapshots[1][3]
     assert snapshots[0][-1] == snapshots[1][-1] == start + interval
-    now = snapshot[1]
-    if live:
-        assert graph.current()[0] == "particle_haze"
-        now += interval
+    now = snapshot[2]
     assert graph.current() == DISTANCE_ONLY
 
 
-@pytest.mark.parametrize("air_mode", ["shared_demo", "shared_live", "shared_cpcb"])
+@pytest.mark.parametrize("air_mode", ["shared_demo", "shared_cpcb"])
 def test_fastapi_starts_air_publisher_without_an_sqs_queue(clients, monkeypatch, air_mode):
     from threading import Event
 
     *_, store = clients
     started = Event()
 
-    async def publisher(publisher_store, stop, *, live, cpcb):
+    async def publisher(publisher_store, stop, *, cpcb):
         assert publisher_store is store
-        assert live == (air_mode != "shared_demo")
         assert cpcb == (air_mode == "shared_cpcb")
         started.set()
         await stop.wait()
@@ -796,3 +909,134 @@ def test_cpcb_snapshot_prefers_complete_station_aqi_then_falls_back(clients, mon
     assert (partial[0], partial[3], partial[4]) == ("cpcb_subindex", [90], 100)
     now += 100
     assert graph.current() == DISTANCE_ONLY
+
+
+def test_saved_delivery_route_is_shared_by_each_authorized_role(clients, monkeypatch):
+    from route_planner.airroute import best_path
+
+    shelter, volunteer, collection, store = clients
+    assert seed_demo(store)
+    for client, email in (
+        (shelter, "shelter@example.com"),
+        (volunteer, "volunteer@example.com"),
+        (collection, "collection@example.com"),
+    ):
+        assert client.post("/backend/signin", json={"email": email, "password": DEMO_PASSWORD}).status_code == 200
+
+    request_id = shelter.get("/backend/ongoing_requests").json()["requests"][0]["id"]
+    volunteer_id = volunteer.get("/backend/volunteer_requests").json()["current"]["id"]
+    assert collection.get("/backend/collection_deliveries").json()["current"]["id"] == request_id
+    assert "route_plan" not in get_delivery(store, request_id, include_route=True)
+    planner = Mock(wraps=best_path)
+    monkeypatch.setattr("route_planner.delivery.best_path", planner)
+
+    route = shelter.get("/backend/route_plan", params={"id": request_id})
+    assert route.status_code == 200, route.text
+    assert route.json()["route"]["lines"][0]
+    assert planner.call_count == 1
+    assert get_delivery(store, request_id, include_route=True)["route_plan"]
+    for actor, id in ((volunteer, volunteer_id), (shelter, request_id), (collection, request_id)):
+        response = actor.get("/backend/delivery_details", params={"id": id})
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "current"
+        assert response.json()["source"] == "Fairlawn Hotel"
+        assert actor.get("/backend/route_plan", params={"id": id}).json() == route.json()
+    assert planner.call_count == 1
+
+    from route_planner.dispatch import measurement
+
+    added = shelter.post("/backend/add_request", json={"items": [{"supply": "Blankets", "quantity": 1}]})
+    assert added.status_code == 202, added.text
+    upcoming_id = added.json()["id"]
+    measure = measurement(store.client.meta.region_name)
+
+    def measure_fairlawn(points):
+        if points[0].position != "14 Sudder Street, Kolkata":
+            raise NoRoadRoute("Use the same pickup as the demo current delivery.")
+        return measure(points)
+
+    match_request(
+        store, RequestJob(requestId=upcoming_id, shelterKey=account_key("shelter@example.com")), measure_fairlawn,
+    )
+    assert get_delivery(store, upcoming_id, include_route=True)["route_plan"]
+    assert [item["id"] for item in volunteer.get("/backend/volunteer_requests").json()["upcoming"]] == [upcoming_id]
+    assert [item["id"] for item in collection.get("/backend/collection_deliveries").json()["upcoming"]] == [upcoming_id]
+    assert any(
+        item["id"] == upcoming_id and item["deliveryStatus"] == "upcoming"
+        for item in shelter.get("/backend/ongoing_requests").json()["requests"]
+    )
+    saved_upcoming = volunteer.get("/backend/route_plan", params={"id": upcoming_id}).json()
+    assert saved_upcoming["route"]["lines"][0]
+    for actor in (volunteer, shelter, collection):
+        response = actor.get("/backend/delivery_details", params={"id": upcoming_id})
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "upcoming"
+        assert actor.get("/backend/route_plan", params={"id": upcoming_id}).json() == saved_upcoming
+    assert planner.call_count == 1
+
+    for actor, email in ((shelter, "shelter2@example.com"), (collection, "collection2@example.com")):
+        assert actor.post("/backend/logout").status_code == 200
+        assert actor.post("/backend/signin", json={"email": email, "password": DEMO_PASSWORD}).status_code == 200
+        for endpoint in ("/backend/delivery_details", "/backend/route_plan"):
+            assert actor.get(endpoint, params={"id": request_id}).status_code == 404
+
+
+def test_migration_preserves_a_saved_legacy_route(clients, monkeypatch):
+    from route_planner.airroute import best_path
+
+    shelter, volunteer, collection, store = clients
+    assert seed_demo(store)
+    for client, email in (
+        (shelter, "shelter@example.com"),
+        (volunteer, "volunteer@example.com"),
+        (collection, "collection@example.com"),
+    ):
+        assert client.post("/backend/signin", json={"email": email, "password": DEMO_PASSWORD}).status_code == 200
+
+    request_id = shelter.get("/backend/ongoing_requests").json()["requests"][0]["id"]
+    delivery = get_delivery(store, request_id, include_route=True)
+    plan = pack_plan(best_path(delivery["pickupAddress"], delivery["shelter"]["location"]))
+    volunteer_key = delivery["volunteer_key"]
+    volunteer_id = delivery["id"]
+    legacy_key = "DELIVERY#" + volunteer_id
+    legacy = {key: value for key, value in delivery.items() if key not in {"request_id", "volunteer_key", "collection_id"}}
+    legacy.update(pk=volunteer_key, sk=legacy_key)
+    store.client.put_item(TableName=store.table, Item=encode(legacy))
+    store.client.delete_item(TableName=store.deliveries_table, Key=delivery_key(request_id))
+    assert store.create({
+        "pk": "ROUTE#" + request_id, "sk": "PLAN", "plan": plan,
+        "shelter_key": delivery["coordinator"], "collection_id": delivery["collection_id"],
+    })
+
+    assert migrate_deliveries(store) == 1
+    assert migrate_deliveries(store) == 0
+    assert store.get("ROUTE#" + request_id, "PLAN") is None
+    assert store.get(volunteer_key, legacy_key) == {"pk": volunteer_key, "sk": legacy_key, "request_id": request_id}
+    assert get_delivery(store, request_id, include_route=True) == {**delivery, "route_plan": plan}
+    planner = Mock(side_effect=AssertionError("Migration must preserve the existing route."))
+    monkeypatch.setattr("route_planner.delivery.best_path", planner)
+    routes = [
+        actor.get("/backend/route_plan", params={"id": id})
+        for actor, id in ((volunteer, volunteer_id), (shelter, request_id), (collection, request_id))
+    ]
+    assert all(route.status_code == 200 for route in routes)
+    assert routes[0].json() == routes[1].json() == routes[2].json()
+    planner.assert_not_called()
+
+
+def test_aws_distance_plan_uses_geometry_from_the_same_provider_route(monkeypatch):
+    engine = RoadDistances.__new__(RoadDistances)
+    calculate = Mock(return_value=(
+        {"Legs": [{"Geometry": {"LineString": [[-79.4, 43.7], [-79.5, 43.6]]}}]},
+        [[-79.4, 43.7], [-79.5, 43.6]],
+        6300,
+    ))
+    monkeypatch.setattr(engine, "calculate", calculate)
+    points = [
+        RoutePoint(position="43.7, -79.4", label="Pickup"),
+        RoutePoint(position="43.6, -79.5", label="Shelter"),
+    ]
+    plan = engine.plan(points)
+    calculate.assert_called_once_with(points, geometry=True)
+    assert (plan["mode"], plan["distance_m"], plan["score"]) == ("aws_distance", 6300, 6.3)
+    assert plan["route"]["lines"] == [[[-79.4, 43.7], [-79.5, 43.6]]]

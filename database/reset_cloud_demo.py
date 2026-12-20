@@ -2,15 +2,67 @@
 
 import argparse
 import json
+import time
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 from backend.config import get_settings
-from database.demo import demo_records
+from database.demo import sample_records
 from database.store import Store, dynamodb_client, encode
+from route_planner.air import latest_cpcb_aqi
+from route_planner.observations import CPCB_KEY, cpcb_item, select_cpcb_readings
 
 CLOUD_DEMO_PASSWORD = "123"
+CLOUD_DEMO_ROLES = {
+    f"{prefix}{number}@example.com": role
+    for prefix, role in (
+        ("volunteer", "volunteer"), ("shelter", "shelter-coordinator"), ("collection", "collection-coordinator"),
+    )
+    for number in range(1, 4)
+}
+
+
+def cloud_demo_records(store: Store):
+    from route_planner.airroute import roads
+    from route_planner.dispatch import estimate_plan
+
+    existing = store.get(*CPCB_KEY)
+    groups = json.loads(existing["samples"]) if existing else None
+    now = time.time()
+    if groups is None or select_cpcb_readings(groups, now) is None:
+        groups = latest_cpcb_aqi()
+        now = time.time()
+    snapshot = cpcb_item(groups, now)
+    mode, expiry, rows = select_cpcb_readings(groups, now)
+    graph = roads()
+    model = graph.fit_snapshot(rows, mode, expiry, snapshot["published_at"])
+
+    def route_for(pickup, destination):
+        return estimate_plan(graph.route(pickup, destination, snapshot=model))
+
+    records = sample_records(
+        store, CLOUD_DEMO_PASSWORD, CLOUD_DEMO_ROLES,
+        {f"collection{i}@example.com": f"C{i:02}" for i in range(1, 4)},
+        {f"shelter{i}@example.com": f"S{i:02}" for i in range(1, 4)},
+        {f"volunteer{i}@example.com": f"Demo Volunteer {i}" for i in range(1, 4)},
+        {
+            "collection1@example.com": {"Blankets": 25, "Winter jackets": 12, "Gloves": 48},
+            "collection2@example.com": {"Blankets": 12, "Winter jackets": 8, "Gloves": 12},
+            "collection3@example.com": {"Blankets": 16, "Winter jackets": 6, "Gloves": 20},
+        },
+        [
+            (f"collection{collection}@example.com", f"shelter{shelter}@example.com",
+             f"volunteer{shelter}@example.com", supply, quantity)
+            for collection, shelter, supply, quantity in (
+                (1, 1, "Blankets", 5), (2, 2, "Winter jackets", 3), (3, 3, "Gloves", 8),
+                (2, 1, "Gloves", 4), (3, 2, "Blankets", 2), (1, 3, "Winter jackets", 3),
+            )
+        ],
+        include_pending=True, route_for=route_for,
+    )
+    records.append((store.table, ("pk", "sk"), snapshot))
+    return records
 
 
 def scan_tables(store: Store):
@@ -18,6 +70,7 @@ def scan_tables(store: Store):
         store.table: ("pk", "sk"),
         store.collections_table: ("collection_id",),
         store.inventory_table: ("collection_id", "supply"),
+        store.deliveries_table: ("request_id",),
     }
     records = {}
     for table, keys in schemas.items():
@@ -34,7 +87,7 @@ def scan_tables(store: Store):
 def replacement_records(store: Store):
     return {
         (table, tuple(item[field] for field in keys)): (keys, encode(item))
-        for table, keys, item in demo_records(store, CLOUD_DEMO_PASSWORD)
+        for table, keys, item in cloud_demo_records(store)
     }
 
 
@@ -99,14 +152,14 @@ def main() -> None:
             parser.exit(1, "AWS account mismatch. No data was changed.\n")
         store = Store(dynamodb_client(settings), settings.table)
         original = scan_tables(store)
-        print(f"Found {len(original)} records across the three project tables.")
+        print(f"Found {len(original)} records across the four project tables.")
         if args.apply is None:
             print("Dry run only. No records changed.")
             return
         replacement = replacement_records(store)
         replace_records(store, original, replacement)
         print(f"Verified {len(replacement)} demo records after replacing the table contents.")
-    except (BotoCoreError, ClientError, RuntimeError) as error:
+    except (BotoCoreError, ClientError, RuntimeError, ValueError) as error:
         code = error.response["Error"]["Code"] if isinstance(error, ClientError) else type(error).__name__
         parser.exit(1, f"Reset failed: {code}. Check the reset status before trying again.\n")
 

@@ -10,7 +10,7 @@
 <form><label>Pickup<input id="a" required value="22.5726,88.3639"></label>
 <label>Destination<input id="b" required value="22.5003,88.3719"></label>
 <label>Air weight in store score · <span id="w">1</span> (0 = shortest only)<input id="weight" type="range" min="0" max="3" value="1" step=".1"></label>
-<button>Find route</button><button type="button" id="swap">Reverse trip</button><button type="button" id="next">Change simulated air readings</button><button type="button" id="save" hidden>Download checkpoints CSV</button></form>
+<button>Find route</button><button type="button" id="swap">Reverse trip</button><button type="button" id="save" hidden>Download checkpoints CSV</button></form>
 <pre role="status" id="out">Select Find route to begin.</pre><small>Roads and addresses © OpenStreetMap contributors. Check entrances and local restrictions before dispatch.</small></aside><div id="map"></div></main>
 <script src="/leaflet/leaflet.js"></script>
 <script>
@@ -24,10 +24,9 @@ async function post(path,body){
  const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
  const p=await r.json();if(!r.ok)throw Error(p.detail||'Request failed');return p
 }
-async function run(change){
+async function run(){
  clearPlan();const token=version;out.textContent='Finding roads…'
  try{
- if(change)await post('/update',{})
  const p=await post('/path',{source:a.value,destination:b.value,weight:+weight.value})
  if(token!==version)return
  const km=m=>(m/1000).toFixed(2)+' km'
@@ -47,8 +46,7 @@ async function run(change){
  map.fitBounds(line.getBounds().extend(shortest.getBounds()).extend(p.origin.pin_latlon).extend(p.target.pin_latlon),{padding:[25,25]})
  }catch(e){if(token===version)out.textContent=e.message}
 }
-document.querySelector('form').onsubmit=e=>{e.preventDefault();run(false)}
-el('next').onclick=()=>run(true)
+document.querySelector('form').onsubmit=e=>{e.preventDefault();run()}
 if(window.L){
  map=L.map('map').setView([22.5726,88.3639],12)
  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'}).addTo(map)

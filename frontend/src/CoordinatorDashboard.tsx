@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import toast from 'react-hot-toast'
 import { api, dashboardRefreshMs, useServerData } from './api'
 import DetailList from './DetailList'
+import { deliveryPath } from './route_planner/deliveryPath'
 
 import { supplies, type Supply } from './supplies'
 
@@ -98,9 +100,6 @@ export default function CoordinatorDashboard() {
   const [quantities, setQuantities] = useState<Partial<Record<Supply, string>>>({})
   const { data: requests, setData: setSavedRequests, error, refresh: refreshSaved } = useServerData<SupplyRequest[]>('/saved_requests', dashboardRefreshMs)
   const { data: ongoing, error: ongoingError, refresh: refreshOngoing } = useServerData<OngoingRequests>('/ongoing_requests', dashboardRefreshMs)
-  const [retryStatus, setRetryStatus] = useState('')
-  const [status, setStatus] = useState('')
-  const [deleteStatus, setDeleteStatus] = useState('')
   const [busy, setBusy] = useState(false)
   const newestFirst = requests?.slice().reverse() ?? []
   const pending = newestFirst.filter((request) => request.status === 'pending')
@@ -108,7 +107,6 @@ export default function CoordinatorDashboard() {
   const hasSelection = supplies.some((supply) => quantities[supply] !== undefined)
 
   function toggleSupply(supply: Supply, selected: boolean) {
-    setStatus('')
     setQuantities((current) => {
       const next = { ...current }
       if (selected) next[supply] = ''
@@ -126,7 +124,7 @@ export default function CoordinatorDashboard() {
     })
 
     if (!entries.length || !entries.every(isRequestItem)) {
-      setStatus('Select at least one supply and enter a positive whole number for each.')
+      toast.error('Select at least one supply and enter a positive whole number for each.')
       return
     }
 
@@ -140,9 +138,9 @@ export default function CoordinatorDashboard() {
       refreshSaved()
       refreshOngoing()
       setQuantities({})
-      setStatus('Request submitted for matching.')
+      toast.success('Request submitted for matching.')
     } catch (failure) {
-      setStatus(failure instanceof Error ? failure.message : 'The request could not be saved.')
+      toast.error(failure instanceof Error ? failure.message : 'The request could not be saved.')
     } finally {
       setBusy(false)
     }
@@ -151,16 +149,15 @@ export default function CoordinatorDashboard() {
   async function retryRequest(id: string) {
     if (busy) return
     setBusy(true)
-    setRetryStatus('')
     try {
       const updated = await api<SupplyRequest>('/retry_request', {
         method: 'POST',
         body: JSON.stringify({ id }),
       })
       setSavedRequests((current) => current?.map((request) => request.id === id ? updated : request) ?? null)
-      setRetryStatus('Retry queued for request ' + requestLabel(id) + '.')
+      toast.success('Retry queued for request ' + requestLabel(id) + '.')
     } catch (failure) {
-      setRetryStatus(failure instanceof Error ? failure.message : 'The request could not be retried.')
+      toast.error(failure instanceof Error ? failure.message : 'The request could not be retried.')
     } finally {
       refreshSaved()
       refreshOngoing()
@@ -176,9 +173,9 @@ export default function CoordinatorDashboard() {
       setSavedRequests((current) => current?.filter((request) => request.id !== id) ?? [])
       refreshSaved()
       refreshOngoing()
-      setDeleteStatus('Request ' + requestLabel(id) + ' deleted.')
+      toast.success('Request ' + requestLabel(id) + ' deleted.')
     } catch (failure) {
-      setDeleteStatus(failure instanceof Error ? failure.message : 'The request could not be deleted.')
+      toast.error(failure instanceof Error ? failure.message : 'The request could not be deleted.')
     } finally {
       setBusy(false)
     }
@@ -205,16 +202,24 @@ export default function CoordinatorDashboard() {
           <p role="status">Loading ongoing requests…</p>
         ) : ongoing.requests.length === 0 ? <p>No ongoing requests.</p> : (
           <ol className="request-list">
-            {ongoing.requests.slice().reverse().map(({ id, itemCount, deliveryStatus, collectionStore }) => (
-              <li key={id}>
-                <DetailList wide items={[
-                  { label: 'Request ID', value: requestLabel(id) },
-                  { label: 'Items requested', value: BigInt(itemCount).toLocaleString() },
-                  ...(collectionStore ? [{ label: 'Collection site', value: collectionStore }] : []),
-                  { label: 'Status', value: deliveryStatus === 'ongoing' ? 'Ongoing' : deliveryStatus === 'upcoming' ? 'Upcoming' : 'Awaiting delivery' },
-                ]} />
-              </li>
-            ))}
+            {ongoing.requests.slice().reverse().map(({ id, itemCount, deliveryStatus, collectionStore }) => {
+              const details = <DetailList wide items={[
+                { label: 'Request ID', value: requestLabel(id) },
+                { label: 'Items requested', value: BigInt(itemCount).toLocaleString() },
+                ...(collectionStore ? [{ label: 'Collection site', value: collectionStore }] : []),
+                { label: 'Status', value: deliveryStatus === 'ongoing' ? 'Ongoing' : deliveryStatus === 'upcoming' ? 'Upcoming' : 'Awaiting delivery' },
+              ]} />
+              return (
+                <li key={id}>
+                  {deliveryStatus ? (
+                    <a className="delivery-request-link" href={deliveryPath(id)}>
+                      {details}
+                      <span className="delivery-map-link">View delivery map <span aria-hidden="true">→</span></span>
+                    </a>
+                  ) : details}
+                </li>
+              )
+            })}
           </ol>
         )}
       </section>
@@ -223,7 +228,6 @@ export default function CoordinatorDashboard() {
         {pending.length > 0
           ? <RequestList requests={pending} busy={busy} onDelete={deleteRequest} onRetry={retryRequest} />
           : <p>No pending requests.</p>}
-        <div className="form-status" role="status">{retryStatus}</div>
       </section>
       <div className="dashboard-panels">
         <section className="page-card dashboard-card" aria-labelledby="request-heading">
@@ -256,8 +260,7 @@ export default function CoordinatorDashboard() {
                           onChange={(event) => {
                             const value = event.target.value
                             setQuantities((current) => ({ ...current, [supply]: value }))
-                            setStatus('')
-                          }}
+                                                  }}
                         />
                       </label>
                     )}
@@ -266,7 +269,6 @@ export default function CoordinatorDashboard() {
               })}
             </fieldset>
             <button className="button primary supply-submit" type="submit" disabled={!hasSelection || busy}>Add request</button>
-            <div className="form-status" role="status">{status}</div>
           </form>
         </section>
         <section className="page-card dashboard-card" aria-labelledby="saved-requests-heading">
@@ -276,7 +278,6 @@ export default function CoordinatorDashboard() {
             : <p>No saved requests.</p>}
         </section>
       </div>
-      <div className="delete-status" role="status">{deleteStatus}</div>
     </div>
   )
 }

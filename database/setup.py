@@ -36,6 +36,7 @@ def create_tables(store: Store, local: bool) -> None:
     create_table(store.client, store.table, enable_ttl=not local, local=local)
     create_table(store.client, store.collections_table, enable_ttl=False, local=local, keys=("collection_id",))
     create_table(store.client, store.inventory_table, enable_ttl=False, local=local, keys=("collection_id", "supply"))
+    create_table(store.client, store.deliveries_table, enable_ttl=False, local=local, keys=("request_id",))
 
 if __name__ == "__main__":
     settings = get_settings()
@@ -61,4 +62,4 @@ if __name__ == "__main__":
         if not local:
             raise
         parser.exit(1, f"DynamoDB Local setup failed ({type(failure).__name__}). Check port 8000 and the logs with docker compose -f database/compose.yaml logs dynamodb.\n")
-    print(f"DynamoDB tables ready: {store.table}, {store.collections_table}, {store.inventory_table}")
+    print(f"DynamoDB tables ready: {store.table}, {store.collections_table}, {store.inventory_table}, {store.deliveries_table}")

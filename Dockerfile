@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
 WORKDIR /app
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 AIR_MODE=shared_cpcb
 
 COPY backend/requirements.txt backend/requirements.txt
 COPY route_planner/requirements.txt route_planner/requirements.txt

@@ -88,17 +88,14 @@ class Roads:
         self.update_lock = Lock()
         self.step = -1
 
-    def update(self, rows=None):
+    def update(self):
         mode = os.getenv("AIR_MODE", "demo")
-        if rows is None and mode in ("shared_demo", "shared_cpcb"):
+        if mode in ("shared_demo", "shared_cpcb"):
             snapshot = self.current()
             return dict(mode=snapshot[0], stations=snapshot[5], updated=snapshot[-1])
 
         with self.update_lock:
-            if rows is not None:
-                mode = "provided_aqi"
-                expiry = math.inf
-            elif os.getenv("AIR_MODE", "demo") == "demo":
+            if mode == "demo":
                 self.step = (self.step + 1) % 2
                 rows = [
                     (r["latitude"], r["longitude"], r[f"aqi{self.step}"])
@@ -145,9 +142,7 @@ class Roads:
         with self.refresh_lock:
             live = mode != "demo"
             interval = 60 if mode == "dynamo" else 3600 if live else 300
-            if (
-                not self.snapshot or self.snapshot[0] != "provided_aqi"
-            ) and time.time() - self.started >= interval:
+            if time.time() - self.started >= interval:
                 self.started = time.time()
                 if mode == "dynamo":
                     try:
@@ -345,52 +340,3 @@ def roads():
 
 def best_path(source, destination, weight=1):
     return roads().route(source, destination, weight)
-
-
-def update_graph(rows=None):
-    return roads().update(rows)
-
-
-def compare(sources, destinations, weight=1):
-    engine = roads()
-    snap = engine.current()
-    results = []
-    for j, d in enumerate(destinations):
-        options = []
-        for i, s in enumerate(sources):
-            item = dict(source=i, destination=j)
-            try:
-                p = engine.route(s, d, weight, snap)
-                item.update(
-                    score=p["score"],
-                    distance_m=p["distance_m"],
-                    shortest_m=p["shortest"]["distance_m"],
-                    mean_air=p["mean_air"],
-                    mode=p["mode"],
-                )
-            except ValueError as e:
-                item["error"] = str(e)
-            options.append(item)
-        options.sort(key=lambda x: x.get("score", math.inf))
-        for rank, item in enumerate(options, 1):
-            if "error" not in item:
-                item["rank"] = rank
-        results.extend(options)
-    return results
-
-
-if __name__ == "__main__":
-    rows = read("kolkata20.csv")
-    a, b = (
-        [r["id"] for r in rows if r["kind"] == kind]
-        for kind in ("collection", "shelter")
-    )
-    with (DATA / "routes.csv").open("w") as f:
-        writer = csv.DictWriter(
-            f,
-            fieldnames="source destination distance_m shortest_m mean_air score mode rank error".split(),
-        )
-        writer.writeheader()
-        for r in compare(a, b):
-            r.update(source=a[r["source"]], destination=b[r["destination"]])
-            writer.writerow(r)

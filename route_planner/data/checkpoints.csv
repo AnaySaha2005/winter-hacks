@@ -1,4 +1,4 @@
-source,destination,index,at_m,latitude,longitude,estimate,visibility_penalty,mode,nearest_station_m
+source,destination,index,at_m,latitude,longitude,estimate,aqi_penalty,mode,nearest_station_m
 C01,S01,0,0,22.5584703,88.3525011,73.47,,simulated_aqi,21.9
 C01,S01,1,1000,22.5516701,88.3536503,146.43,,simulated_aqi,751.5
 C01,S01,2,2000,22.5435911,88.3535517,68.03,,simulated_aqi,755.0

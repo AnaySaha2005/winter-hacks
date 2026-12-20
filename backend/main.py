@@ -17,7 +17,7 @@ from backend.dashboard import router as dashboard_router
 from backend.request_queue import run_publisher, sqs_client
 from database.store import get_store, store_for
 from route_planner.delivery import router as delivery_routes
-from route_planner.observations import run_air_publisher
+from route_planner.observations import checkpoint_snapshot, run_air_publisher
 from route_planner.planner import router as planner_routes
 
 logger = logging.getLogger(__name__)
@@ -86,6 +86,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/backend/health")
     def health():
         return {"ok": True}
+
+    @app.get("/backend/aqi_checkpoints", dependencies=[Depends(get_account)])
+    def aqi_checkpoints(store=Depends(get_store)):
+        return checkpoint_snapshot(store)
 
     app.include_router(planner_routes, prefix="/backend", dependencies=[Depends(get_account)])
     app.include_router(delivery_routes, prefix="/backend")

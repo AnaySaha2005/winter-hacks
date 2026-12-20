@@ -1,4 +1,5 @@
 import { useState, type ChangeEvent, type FormEvent } from 'react'
+import toast from 'react-hot-toast'
 import type { Session } from './api'
 import DetailList from './DetailList'
 import { requestAccountProfile, type AccountProfile, type CollectionProfile, type ShelterProfile, type VolunteerProfile } from './profileCache'
@@ -59,13 +60,11 @@ function DetailsForm<T extends AccountProfile>({ session, details, loading, erro
   fields: Field<T>[]
 }) {
   const [draft, setDraft] = useState<T | null>(null)
-  const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
   const values = draft ?? details
 
   function updateField(field: keyof T, value: string) {
     setDraft((current) => ({ ...(current ?? details), [field]: value }))
-    setStatus('')
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -77,9 +76,9 @@ function DetailsForm<T extends AccountProfile>({ session, details, loading, erro
       const saved = await requestAccountProfile(session, { method: 'PUT', body: JSON.stringify(payload) })
       onSaved(saved)
       setDraft(null)
-      setStatus('Details saved.')
+      toast.success('Details saved.')
     } catch (failure) {
-      setStatus(failure instanceof Error ? failure.message : 'The details could not be saved.')
+      toast.error(failure instanceof Error ? failure.message : 'The details could not be saved.')
     } finally {
       setBusy(false)
     }
@@ -106,7 +105,6 @@ function DetailsForm<T extends AccountProfile>({ session, details, loading, erro
         )
       })}
       <button className="button primary" type="submit" disabled={busy || loading}>Save details</button>
-      <div className="form-status" role="status">{status}</div>
     </form>
   )
 }

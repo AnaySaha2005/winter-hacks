@@ -4,6 +4,7 @@ import os
 from dataclasses import dataclass
 from route_planner.airroute import roads
 from backend.road_distance import NoRoadRoute, RoadDistances
+from route_planner.saved_routes import pack_plan
 
 
 @dataclass(frozen=True)
@@ -11,11 +12,17 @@ class Estimate:
     meters: int
     score: float
     mode: str
+    plan: str | None = None
+
+
+def estimate_plan(plan):
+    return Estimate(round(plan["distance_m"]), plan["score"], plan["mode"], pack_plan(plan))
 
 
 def measurement(region):
     if os.getenv("ROUTE_ENGINE", "kolkata") == "aws":
-        return RoadDistances(region).measure
+        engine = RoadDistances(region)
+        return lambda points: estimate_plan(engine.plan(points))
     graph = roads()
     snapshot = graph.current()
 
@@ -26,6 +33,6 @@ def measurement(region):
             )
         except ValueError as e:
             raise NoRoadRoute(str(e)) from e
-        return Estimate(round(result["distance_m"]), result["score"], result["mode"])
+        return estimate_plan(result)
 
     return measure

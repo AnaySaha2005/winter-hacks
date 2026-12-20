@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import toast from 'react-hot-toast'
 import CoordinatorDashboard from './CoordinatorDashboard'
 import DeliveryScene, { TruckIcon } from './DeliveryScene'
 import DetailList from './DetailList'
@@ -6,7 +7,9 @@ import CollectionDashboard from './CollectionDashboard'
 import { ProfileForm } from './ProfileForm'
 import { accountSession, cacheVerifiedProfile, cacheVerifiedSession, clearAccountCache, requestAccountProfile, type AccountProfile } from './profileCache'
 import { api, ApiError, backendEnabled, profileTypes, sessionExpiredEvent, type ProfileType, type Session } from './api'
-import VolunteerDashboard, { requestPathPrefix, VolunteerRequestPage } from './VolunteerDashboard'
+import VolunteerDashboard from './VolunteerDashboard'
+import DeliveryRequestPage from './DeliveryRequestPage'
+import { requestPathPrefix } from './route_planner/deliveryPath'
 
 const navigation = [
   { href: '/dashboard', label: 'Dashboard', signedInOnly: true },
@@ -60,7 +63,6 @@ function PageCard({ title, description, children }: {
 
 function AccountPage({ signup, onSignIn }: { signup: boolean; onSignIn?: (session: Session) => void }) {
   const [signupRole, setSignupRole] = useState('')
-  const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -76,16 +78,17 @@ function AccountPage({ signup, onSignIn }: { signup: boolean; onSignIn?: (sessio
     } : undefined
     const payload = signup ? { ...credentials, role: signupRole, phone: fields.get('phone'), collectionStore } : credentials
     setBusy(true)
-    setStatus('')
     try {
       const session = accountSession(await api<unknown>(signup ? '/signup' : '/signin', {
         method: 'POST',
         body: JSON.stringify(payload),
       }))
       form.reset()
+      toast.dismiss('account-error')
+      toast.success(signup ? 'Account created.' : 'Signed in successfully.')
       onSignIn(session)
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Could not open the account.')
+      toast.error(error instanceof Error ? error.message : 'Could not open the account.', { id: 'account-error' })
     } finally {
       setBusy(false)
     }
@@ -132,7 +135,6 @@ function AccountPage({ signup, onSignIn }: { signup: boolean; onSignIn?: (sessio
           <button className="button primary" type="submit" disabled={busy}>
             {busy ? 'Opening account…' : signup ? 'Sign up' : 'Sign in'}
           </button>
-          <div className="form-status" role="status">{status}</div>
         </form>
       ) : (
         <a className="button primary" href="/dashboard">Open dashboard</a>
@@ -190,10 +192,14 @@ export default function App() {
   const [signingOut, setSigningOut] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const menuButton = useRef<HTMLButtonElement>(null)
-  const [notice, setNotice] = useState('')
   const role = session?.role ?? null
   const signedIn = role !== null
-  const path = window.location.pathname.replace(/\/+$/, '') || '/'
+  const [path, setPath] = useState(() => window.location.pathname.replace(/\/+$/, '') || '/')
+
+  function replacePath(nextPath: string) {
+    window.history.replaceState(null, '', nextPath)
+    setPath(nextPath)
+  }
 
   function acceptVerifiedSession(currentSession: Session) {
     const profile = cacheVerifiedSession(currentSession)
@@ -208,7 +214,7 @@ export default function App() {
     function expireSession() {
       clearAccountCache()
       setAccount(null)
-      setNotice('Your session expired. Sign in again to continue.')
+      toast.error('Your session expired. Sign in again to continue.', { id: 'session-expired' })
     }
 
     window.addEventListener(sessionExpiredEvent, expireSession)
@@ -226,7 +232,7 @@ export default function App() {
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return
       if (error instanceof ApiError && error.status === 401) clearAccountCache()
-      else setNotice('Could not check your sign-in status. Check that the server is running.')
+      else toast.error('Could not check your sign-in status. Check that the server is running.', { id: 'session-check' })
     }).finally(() => {
       if (!controller.signal.aborted) setCheckingSession(false)
     })
@@ -245,7 +251,7 @@ export default function App() {
       if (error instanceof ApiError && error.status === 401) {
         clearAccountCache()
         setAccount((current) => current?.session === session ? null : current)
-        setNotice('Your session expired. Sign in again to continue.')
+        toast.error('Your session expired. Sign in again to continue.', { id: 'session-expired' })
       } else {
         setProfileError(error instanceof Error ? error.message : 'Could not load the profile.')
       }
@@ -256,23 +262,24 @@ export default function App() {
   }, [session])
 
   function signedInSuccessfully(currentSession: Session) {
-    window.history.replaceState(null, '', '/dashboard')
+    replacePath('/dashboard')
     setMenuOpen(false)
-    setNotice('')
+    toast.dismiss('session-expired')
+    toast.dismiss('session-check')
     acceptVerifiedSession(currentSession)
   }
 
   async function signOut() {
     setSigningOut(true)
-    setNotice('')
     try {
       await api('/logout', { method: 'POST' })
-      window.history.replaceState(null, '', '/')
+      replacePath('/')
+      toast.success('Signed out.')
       setMenuOpen(false)
       clearAccountCache()
       setAccount(null)
     } catch {
-      setNotice('Could not log out. Please try again.')
+      toast.error('Could not log out. Please try again.', { id: 'sign-out-error' })
     } finally {
       setSigningOut(false)
     }
@@ -327,8 +334,8 @@ export default function App() {
   const routes: typeof pages = { ...pages, ...accountPages }
   const page = requestId ? {
     title: 'Delivery request | HelpingWheel',
-    content: role === 'volunteer' ? <VolunteerRequestPage key={requestId} requestId={requestId} /> : (
-      <PageCard title="Delivery request" description="Open this request from the Volunteer dashboard.">
+    content: role ? <DeliveryRequestPage key={requestId} requestId={requestId} role={role} onCompleted={() => replacePath('/dashboard')} /> : (
+      <PageCard title="Delivery request" description="Sign in to open this delivery.">
         <a className="button primary" href={signedIn ? '/dashboard' : '/signin'}>{signedIn ? 'Back to dashboard' : 'Sign in'}</a>
       </PageCard>
     ),
@@ -355,7 +362,7 @@ export default function App() {
           <nav id="main-navigation" className="main-navigation" aria-label="Main navigation" data-open={menuOpen}>
             <div className="site-links">
               {navigation.filter(({ primary, signedInOnly }) => signedIn ? !primary : !signedInOnly).map(({ href, label, primary }) => (
-                <a key={href} href={href} className={linkClass(primary)} aria-current={path === href ? 'page' : href === '/dashboard' && path.startsWith(requestPathPrefix) && role === 'volunteer' ? 'location' : undefined}>
+                <a key={href} href={href} className={linkClass(primary)} aria-current={path === href ? 'page' : href === '/dashboard' && path.startsWith(requestPathPrefix) && role ? 'location' : undefined}>
                   {label}
                 </a>
               ))}
@@ -373,7 +380,6 @@ export default function App() {
         </div>
       </header>
       <main className={path === '/' ? 'site-main home-main' : 'site-main'}>
-        {notice && <p className="session-notice" role="alert">{notice}</p>}
         {checkingSession ? <PageCard title="HelpingWheel" description="Checking your session…" /> : page.content}
       </main>
       <footer className="site-footer"><p>Made with love <span aria-hidden="true">♥</span></p></footer>

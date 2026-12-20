@@ -1,5 +1,4 @@
 from decimal import Decimal
-from route_planner.dispatch import Estimate
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -15,6 +14,7 @@ from database.collections import (
     queue_revision, queued_request, read_inventory, require_available_stock, reserved_inventory,
 )
 from database.store import DynamoItem, Store, encode
+from route_planner.dispatch import Estimate
 
 
 class MatchingConflict(RuntimeError):
@@ -27,9 +27,7 @@ class Candidate:
     revision: str | None
     latest_queue_time: int
     reserved: Counter[str]
-    meters: int
-    score: float
-    mode: str
+    estimate: Estimate
 
 
 def match_request(store: Store, job: RequestJob, road_distance: Callable[[list[RoutePoint]], int | Estimate]) -> None:
@@ -73,12 +71,12 @@ def match_request(store: Store, job: RequestJob, road_distance: Callable[[list[R
                 estimate = distances[route_key]
                 if estimate is not None:
                     latest = int(queue[-1]["created"]) if queue else 0
-                    candidates.append(Candidate(facility, revision, latest, reserved, estimate.meters, estimate.score, estimate.mode))
+                    candidates.append(Candidate(facility, revision, latest, reserved, estimate))
         except MatchingConflict:
             continue
 
         if candidates:
-            selected = min(candidates, key=lambda item: (item.score, item.meters, item.facility["collectionId"]))
+            selected = min(candidates, key=lambda item: (item.estimate.score, item.estimate.meters, item.facility["collectionId"]))
             volunteer = choose_volunteer(store, request["pk"])
             if volunteer is None:
                 if record_unmatched(store, request, "no_volunteer"):
@@ -88,7 +86,7 @@ def match_request(store: Store, job: RequestJob, road_distance: Callable[[list[R
         elif record_unmatched(store, request, "no_road_route" if has_stock else "insufficient_stock"):
             return
 
-    raise MatchingConflict("Inventory or the request changed while assigning the delivery.")
+    raise MatchingConflict("Inventory, volunteer workload, or the request changed while assigning the delivery.")
 
 
 def record_unmatched(store: Store, request: DynamoItem, reason: str) -> bool:
@@ -106,21 +104,24 @@ def record_unmatched(store: Store, request: DynamoItem, reason: str) -> bool:
 def assign_request(store: Store, request: DynamoItem, candidate: Candidate, volunteer: VolunteerQueue) -> bool:
     facility = candidate.facility
     collection_id = facility["collectionId"]
+    estimate = candidate.estimate
     queue_time = max(time_ns(), candidate.latest_queue_time + 1)
     queued = queued_request(
         {**request, "collection_id": collection_id, "created": queue_time},
         {"shelterName": request["shelter"]["name"], "location": request["shelter"]["location"]},
     )
-    queued["road_distance_meters"] = candidate.meters
-    delivery = new_volunteer_delivery(request, volunteer, facility, request["shelter"], candidate.meters)
-    delivery["route_score"] = Decimal(str(candidate.score))
-    delivery["route_mode"] = candidate.mode
+    queued["road_distance_meters"] = estimate.meters
+    delivery = new_volunteer_delivery(request, volunteer, facility, request["shelter"], estimate.meters)
+    delivery["route_score"] = Decimal(str(estimate.score))
+    delivery["route_mode"] = estimate.mode
     values = {
         ":pending": "pending", ":queued": "queued", ":assigned": "assigned",
         ":collection": collection_id, ":name": facility["storeName"],
         ":volunteer": volunteer.key, ":delivery": delivery["id"],
     }
     attempt_condition = attempt_guard(request, values)
+    if estimate.plan is not None:
+        delivery["route_plan"] = estimate.plan
 
     return store.transaction(
         {"ConditionCheck": {

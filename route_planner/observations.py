@@ -8,7 +8,7 @@ import time
 
 from botocore.exceptions import BotoCoreError, ClientError
 from requests import RequestException
-from route_planner.air import latest, latest_cpcb_aqi
+from route_planner.air import fit, latest, latest_cpcb_aqi, project
 from route_planner.aqi import MAX_LATEST_AGE_SECONDS
 from database.store import get_store, encode
 
@@ -30,42 +30,92 @@ def publish_demo(store, now=None):
     put_hourly_snapshot(store, DEMO_KEY, period * HOURLY_INTERVAL_SECONDS, rows)
 
 
+def select_cpcb_readings(groups, now):
+    for mode in ("cpcb_aqi", "cpcb_subindex"):
+        rows = [row for row in groups[mode] if 0 <= now - row[3] < MAX_LATEST_AGE_SECONDS]
+        if rows:
+            return mode, min(row[3] for row in rows) + MAX_LATEST_AGE_SECONDS, rows
+    return None
+
+
+def cpcb_item(groups, now):
+    from route_planner.airroute import read
+
+    selected = select_cpcb_readings(groups, now)
+    if selected is None:
+        raise ValueError("No fresh OpenAQ CPCB readings for the checkpoint snapshot.")
+    mode, expiry, rows = selected
+    checkpoints = [
+        {"source": row["source"], "destination": row["destination"], "index": int(row["index"]),
+         "latitude": float(row["latitude"]), "longitude": float(row["longitude"])}
+        for row in read("checkpoints.csv")
+    ]
+    points = [project(row["longitude"], row["latitude"]) for row in checkpoints]
+    for checkpoint, estimate in zip(checkpoints, fit(rows).predict(points)):
+        checkpoint["estimate"] = round(float(estimate), 2)
+    return {
+        "pk": CPCB_KEY[0], "sk": CPCB_KEY[1],
+        "published_at": int(now // HOURLY_INTERVAL_SECONDS) * HOURLY_INTERVAL_SECONDS,
+        "samples": json.dumps(groups, allow_nan=False),
+        "checkpoint_mode": mode, "checkpoint_valid_until": int(expiry),
+        "checkpoints": json.dumps(checkpoints, allow_nan=False),
+    }
+
+
 def publish_cpcb(store, now=None):
     if now is None:
         now = time.time()
     published_at = int(now // HOURLY_INTERVAL_SECONDS) * HOURLY_INTERVAL_SECONDS
     existing = store.get(*CPCB_KEY)
     if existing is not None and int(existing["published_at"]) >= published_at:
+        if existing.get("checkpoints") is None and int(existing["published_at"]) == published_at:
+            try:
+                item = cpcb_item(json.loads(existing["samples"]), now)
+            except ValueError:
+                return
+            put_snapshot(store, item, add_checkpoints=True)
         return
-    put_hourly_snapshot(store, CPCB_KEY, published_at, latest_cpcb_aqi())
+    groups = latest_cpcb_aqi()
+    put_snapshot(store, cpcb_item(groups, max(now, time.time())))
 
 
 def fetch_cpcb_snapshot(store):
     item = store.get(*CPCB_KEY)
     if item is None:
         return None
-    groups = json.loads(item["samples"])
-    now = time.time()
-    for mode in ("cpcb_aqi", "cpcb_subindex"):
-        rows = [row for row in groups[mode] if 0 <= now - row[3] < MAX_LATEST_AGE_SECONDS]
-        if rows:
-            expiry = min(row[3] for row in rows) + MAX_LATEST_AGE_SECONDS
-            return mode, int(item["published_at"]), expiry, rows
+    selected = select_cpcb_readings(json.loads(item["samples"]), time.time())
+    if selected:
+        mode, expiry, rows = selected
+        return mode, int(item["published_at"]), expiry, rows
     return None
 
 
-def put_hourly_snapshot(store, key, published_at, rows):
-    item = {
-        "pk": key[0],
-        "sk": key[1],
-        "published_at": published_at,
-        "samples": json.dumps(rows, allow_nan=False),
+def checkpoint_snapshot(store):
+    item = store.get(*CPCB_KEY)
+    if not item or time.time() >= item.get("checkpoint_valid_until", 0):
+        return {"mode": "unavailable", "checkpoints": []}
+    return {
+        "mode": item["checkpoint_mode"], "publishedAt": item["published_at"],
+        "validUntil": item["checkpoint_valid_until"], "checkpoints": json.loads(item["checkpoints"]),
     }
+
+
+def put_hourly_snapshot(store, key, published_at, rows):
+    put_snapshot(store, {
+        "pk": key[0], "sk": key[1], "published_at": published_at,
+        "samples": json.dumps(rows, allow_nan=False),
+    })
+
+
+def put_snapshot(store, item, *, add_checkpoints=False):
+    condition = "attribute_not_exists(pk) OR #published < :published_at"
+    if add_checkpoints:
+        condition = "#published = :published_at AND attribute_not_exists(checkpoints)"
     try:
         store.client.put_item(
             TableName=store.table,
             Item=encode(item),
-            ConditionExpression="attribute_not_exists(pk) OR #published < :published_at",
+            ConditionExpression=condition,
             ExpressionAttributeNames={"#published": "published_at"},
             ExpressionAttributeValues=encode({":published_at": item["published_at"]}),
         )

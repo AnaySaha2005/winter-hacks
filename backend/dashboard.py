@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
+from backend.assignments import advance_workload_revision
 from backend.auth import SettingsDependency, StoreDependency, get_account
 from backend.models import AddRequest, Identifier, RequestAction, ShelterProfile, VolunteerProfile
 from backend.request_queue import enqueue_request, requeue_request, retry_available_at
@@ -11,6 +12,7 @@ from backend.routing import delivery_route
 from database.collections import (
     advance_queue_revision, collection_queue, dispatch_stock, queue_revision,
 )
+from database.deliveries import delivery_key, resolve_volunteer_link, volunteer_deliveries
 from database.store import DynamoItem, Store, encode
 
 router = APIRouter(prefix="/backend", tags=["dashboards"])
@@ -237,7 +239,7 @@ def delivery_info(item: DynamoItem) -> DynamoItem:
 
 
 def split_deliveries(store: Store, account: DynamoItem) -> tuple[list[DynamoItem], list[DynamoItem]]:
-    deliveries = sorted(store.query(account["pk"], "DELIVERY#"), key=lambda item: (item["created"], item["id"]))
+    deliveries = sorted(volunteer_deliveries(store, account["pk"]), key=lambda item: (item["created"], item["id"]))
     return (
         [item for item in deliveries if item["status"] == "pending"],
         [item for item in deliveries if item["status"] == "completed"],
@@ -254,7 +256,8 @@ def delivery_lists(store: Store, account: DynamoItem) -> DynamoItem:
 
 
 def owned_delivery(store: Store, account: DynamoItem, delivery_id: str) -> DynamoItem:
-    item = store.get(account["pk"], "DELIVERY#" + delivery_id)
+    link = store.get(account["pk"], "DELIVERY#" + delivery_id)
+    item = resolve_volunteer_link(store, link) if link else None
     if not item:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Delivery not found.")
     return item
@@ -266,15 +269,18 @@ def volunteer_requests(account: Account, store: StoreDependency):
     return delivery_lists(store, account)
 
 
+def volunteer_delivery_details(store: Store, account: DynamoItem, delivery: DynamoItem) -> DynamoItem:
+    pending, _ = split_deliveries(store, account)
+    delivery_status = "completed" if delivery["status"] == "completed" else (
+        "current" if pending and pending[0]["id"] == delivery["id"] else "upcoming"
+    )
+    return {**delivery_info(delivery), "status": delivery_status}
+
+
 @router.get("/volunteer_request")
 def volunteer_request(id: RequestId, account: Account, store: StoreDependency):
     require_role(account, "volunteer")
-    delivery = owned_delivery(store, account, id)
-    pending, _ = split_deliveries(store, account)
-    delivery_status = "completed" if delivery["status"] == "completed" else (
-        "current" if pending and pending[0]["id"] == id else "upcoming"
-    )
-    return {**delivery_info(delivery), "status": delivery_status}
+    return volunteer_delivery_details(store, account, owned_delivery(store, account, id))
 
 
 @router.get("/request_route")
@@ -295,13 +301,18 @@ def complete_delivery(payload: RequestAction, account: Account, store: StoreDepe
             if owned_delivery(store, account, payload.id)["status"] == "completed":
                 return delivery_lists(store, account)
             raise HTTPException(status.HTTP_409_CONFLICT, "Only the current delivery can be completed.")
+        if "request_id" in delivery:
+            target = {"TableName": store.deliveries_table, "Key": delivery_key(delivery["request_id"])}
+        else:
+            target = {"Key": store.key(delivery["pk"], delivery["sk"])}
         updates.append({"Update": {
-            "Key": store.key(delivery["pk"], delivery["sk"]),
+            **target,
             "ConditionExpression": "#status = :pending",
             "UpdateExpression": "SET #status = :completed",
             "ExpressionAttributeNames": {"#status": "status"},
             "ExpressionAttributeValues": encode({":pending": "pending", ":completed": "completed"}),
         }})
+        updates.append(advance_workload_revision(store, bool(account.get("demo_account"))))
 
     if related and related["status"] != "completed":
         collection_id = related.get("collection_id")

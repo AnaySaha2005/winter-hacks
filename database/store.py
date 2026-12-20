@@ -44,6 +44,7 @@ class Store:
         self.table = table
         self.collections_table = table + "-collection-stores"
         self.inventory_table = table + "-inventory"
+        self.deliveries_table = table + "-deliveries"
 
     def key(self, pk: str, sk: str) -> DynamoItem:
         return encode({"pk": pk, "sk": sk})

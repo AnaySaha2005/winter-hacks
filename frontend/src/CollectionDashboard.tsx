@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import toast from 'react-hot-toast'
 import { api, dashboardRefreshMs, useServerData } from './api'
 import CollectionDeliveries from './CollectionDeliveries'
 import DetailList from './DetailList'
@@ -13,13 +14,11 @@ export default function CollectionDashboard({ collection }: { collection: Collec
   const [supply, setSupply] = useState<Supply | ''>('')
   const [quantity, setQuantity] = useState('')
   const [busy, setBusy] = useState(false)
-  const [notice, setNotice] = useState('')
 
   function selectSupply(selected: Supply | '') {
     setSupply(selected)
     const item = data?.items.find((stock) => stock.supply === selected)
     setQuantity(item ? String(item.quantity) : '')
-    setNotice('')
   }
 
   async function saveItem(event: FormEvent<HTMLFormElement>) {
@@ -27,12 +26,11 @@ export default function CollectionDashboard({ collection }: { collection: Collec
     if (!supply || !quantity.trim() || busy) return
     const amount = Number(quantity)
     if (!Number.isSafeInteger(amount) || amount < 0) {
-      setNotice('Enter a quantity of zero or a positive whole number.')
+      toast.error('Enter a quantity of zero or a positive whole number.')
       return
     }
 
     setBusy(true)
-    setNotice('')
     try {
       const item = await api<StockItem>('/inventory', {
         method: 'PUT', body: JSON.stringify({ supply, quantity: amount }),
@@ -43,9 +41,9 @@ export default function CollectionDashboard({ collection }: { collection: Collec
           .sort((left, right) => left.supply.localeCompare(right.supply)),
       })
       refresh()
-      setNotice(item.supply + ' inventory saved.')
+      toast.success(item.supply + ' inventory saved.')
     } catch (failure) {
-      setNotice(failure instanceof Error ? failure.message : 'Could not save inventory.')
+      toast.error(failure instanceof Error ? failure.message : 'Could not save inventory.')
     } finally {
       setBusy(false)
     }
@@ -54,15 +52,14 @@ export default function CollectionDashboard({ collection }: { collection: Collec
   async function removeItem(item: Supply) {
     if (busy) return
     setBusy(true)
-    setNotice('')
     try {
       await api('/inventory?' + new URLSearchParams({ supply: item }), { method: 'DELETE' })
       setData((current) => current && { ...current, items: current.items.filter((stock) => stock.supply !== item) })
       if (supply === item) selectSupply('')
       refresh()
-      setNotice(item + ' removed from inventory.')
+      toast.success(item + ' removed from inventory.')
     } catch (failure) {
-      setNotice(failure instanceof Error ? failure.message : 'Could not remove inventory.')
+      toast.error(failure instanceof Error ? failure.message : 'Could not remove inventory.')
     } finally {
       setBusy(false)
     }
@@ -107,7 +104,6 @@ export default function CollectionDashboard({ collection }: { collection: Collec
             </label>
             <button className="button primary" type="submit" disabled={!data || busy}>Save inventory</button>
           </form>
-          <div className="form-status" role="status">{notice}</div>
         </section>
         <section className="page-card dashboard-card">
           <h2>Inventory</h2>

@@ -32,7 +32,7 @@ class RoadDistances:
             raise NoRoadRoute("A route point could not be located.")
         return position
 
-    def measure(self, points: list[RoutePoint]) -> int:
+    def calculate(self, points: list[RoutePoint], *, geometry: bool):
         if len(points) < 2:
             raise NoRoadRoute("A route needs a source and a destination.")
         positions = [self.position(point.position) for point in points]
@@ -40,6 +40,8 @@ class RoadDistances:
             "Origin": positions[0], "Destination": positions[-1], "TravelMode": "Car",
             "OptimizeRoutingFor": "ShortestRoute", "LegAdditionalFeatures": ["Summary"],
         }
+        if geometry:
+            options["LegGeometryFormat"] = "Simple"
         if len(positions) > 2:
             options["Waypoints"] = [{"Position": position, "PassThrough": True} for position in positions[1:-1]]
         routes = self.routes.calculate_routes(**options).get("Routes", [])
@@ -48,4 +50,29 @@ class RoadDistances:
         distance = routes[0].get("Summary", {}).get("Distance")
         if type(distance) is not int or distance < 0:
             raise RuntimeError("Amazon Location did not return a route distance.")
-        return distance
+        return routes[0], positions, distance
+
+    def measure(self, points: list[RoutePoint]) -> int:
+        return self.calculate(points, geometry=False)[2]
+
+    def plan(self, points: list[RoutePoint]):
+        route, positions, distance = self.calculate(points, geometry=True)
+        lines = [
+            line for leg in route.get("Legs", [])
+            if len(line := leg.get("Geometry", {}).get("LineString", [])) >= 2
+        ]
+        if not lines:
+            raise NoRoadRoute("Amazon Location returned no road geometry.")
+        return {
+            "mode": "aws_distance",
+            "distance_m": distance,
+            "score": distance / 1000,
+            "peak_air": None,
+            "route": {
+                "lines": lines,
+                "points": [
+                    {"label": point.label, "coordinates": position}
+                    for point, position in zip(points, positions)
+                ],
+            },
+        }

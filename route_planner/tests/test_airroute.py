@@ -1,4 +1,4 @@
-from route_planner.airroute import Roads, best_path, update_graph, resolve, compare, roads
+from route_planner.airroute import Roads, best_path, resolve, roads
 from route_planner.planner import app
 from fastapi.testclient import TestClient
 import pytest
@@ -21,12 +21,11 @@ def test_free_pins():
 
 def test_demo():
     a = best_path("14 Sudder Street", "2 Duff Street")
-    update_graph()
+    roads().update()
     b = best_path("C01", "S02")
     print(a["distance_m"], b["distance_m"])
     assert a["route"] != b["route"]
     assert a["shortest"]["distance_m"] == b["shortest"]["distance_m"]
-    assert len(compare(["C01", "C02"], ["S01", "S02", "S03"])) == 6
     assert best_path("C01", "S02", 0)["distance_m"] == a["shortest"]["distance_m"]
 
 
@@ -44,20 +43,19 @@ def test_cleanest_route_avoids_high_aqi_even_when_the_detour_is_longer():
     assert distance_only == shortest
 
 
-@pytest.mark.parametrize("mode,scale", [("visibility_and_haze", 1), ("cpcb_aqi", 100)])
-def test_live_route_balances_distance_and_penalty(mode, scale):
+def test_cpcb_route_balances_distance_and_penalty():
     graph = Roads.__new__(Roads)
     graph.ends = [(0, 1), (1, 4), (1, 2), (2, 4), (4, 5)]
     graph.length = [1, 10, 15, 15, 1]
     graph.adj = {0: [(1, 0)], 1: [(4, 1), (2, 2)], 2: [(4, 3)], 4: [(5, 4)]}
-    penalties = [0, 4 * scale, 0.1 * scale, 0.1 * scale, 0]
-    snapshot = (mode, float("inf"), None, penalties, scale, 1, 0)
+    penalties = [0, 400, 10, 10, 0]
+    snapshot = ("cpcb_aqi", float("inf"), None, penalties, 100, 1, 0)
 
     chosen, shortest = graph.paths({0: 0}, {4: 1}, snapshot, weight=1)
     assert [edge for edge, _, _ in chosen] == [0, 2, 3, 4]
     assert [edge for edge, _, _ in shortest] == [0, 1, 4]
 
-    penalties[1] = scale
+    penalties[1] = 100
     chosen, _ = graph.paths({0: 0}, {4: 1}, snapshot, weight=1)
     assert chosen == shortest
 
@@ -123,47 +121,6 @@ def test_live(monkeypatch):
     monkeypatch.setenv("OPENAQ_API_KEY", "fixture")
     monkeypatch.setattr(air.requests, "get", get)
     assert air.latest()[0][:3] == (22.55, 88.35, 32)
-
-
-def test_visibility_penalty_prioritizes_low_visibility_over_particle_concentration():
-    import numpy as np
-    from route_planner.air import project
-    from route_planner.visibility import VisibilityPenalty
-
-    clear = (22.55, 88.35)
-    foggy = (22.60, 88.35)
-    sources = {
-        "visibility": [(*clear, 10000), (*foggy, 150)],
-        "precipitation": [(*clear, 0), (*foggy, 5)],
-        "pm25": [(*clear, 150), (*foggy, 20)],
-        "pm10": [(*clear, 220), (*foggy, 35)],
-    }
-    model = VisibilityPenalty(sources)
-    coordinates = np.array([project(lon, lat) for lat, lon in (clear, foggy)])
-    penalties = model.predict(coordinates)
-    assert penalties[1] > penalties[0]
-    assert model.weather.predict(coordinates) == pytest.approx([10000, 150])
-
-
-def test_weather_reads_visibility_and_precipitation_in_provider_units(monkeypatch):
-    from route_planner import visibility
-
-    class Response:
-        def raise_for_status(self):
-            pass
-
-        def json(self):
-            return [{
-                "latitude": 22.6, "longitude": 88.4,
-                "hourly_units": {"visibility": "m", "precipitation": "mm"},
-                "hourly": {"time": [18000], "visibility": [1200], "precipitation": [3.5]},
-            }]
-
-    monkeypatch.setattr(visibility.requests, "get", lambda *args, **kwargs: Response())
-    assert visibility.latest_weather() == {
-        "visibility": [(22.6, 88.4, 1200, 18000)],
-        "precipitation": [(22.6, 88.4, 3.5, 18000)],
-    }
 
 
 def test_cpcb_interpolates_breakpoints_and_requires_monitoring_coverage():

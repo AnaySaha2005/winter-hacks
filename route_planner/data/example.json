@@ -467,8 +467,7 @@
   },
   "mode": "simulated_aqi",
   "stations": 10,
-  "updated": 1797711501.6267474,
-  "condition_sources": [],
+  "updated": 1797762431.6154351,
   "origin": {
     "pin_latlon": [
       22.5584436,
@@ -500,7 +499,9 @@
         22.558470293166277
       ],
       "air": 73.47,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 600.0,
@@ -510,7 +511,9 @@
         22.56559109444089
       ],
       "air": 126.35,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 427.0,
@@ -520,7 +523,9 @@
         22.571036429167485
       ],
       "air": 114.91,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 946.3,
@@ -530,7 +535,9 @@
         22.578715620409493
       ],
       "air": 157.93,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 1679.2,
@@ -540,7 +547,9 @@
         22.58521611214363
       ],
       "air": 175.76,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 2153.4,
@@ -550,7 +559,9 @@
         22.587868728569457
       ],
       "air": 175.29,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 2861.3,
@@ -560,7 +571,9 @@
         22.59494578638183
       ],
       "air": 176.74,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 3355.1,
@@ -570,7 +583,9 @@
         22.603014583844832
       ],
       "air": 176.71,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 3662.2,
@@ -580,7 +595,9 @@
         22.611490470628592
       ],
       "air": 176.46,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 4203.9,
@@ -590,7 +607,9 @@
         22.620063232886377
       ],
       "air": 176.81,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 4902.2,
@@ -600,7 +619,9 @@
         22.628644094941055
       ],
       "air": 177.54,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 5808.2,
@@ -610,7 +631,9 @@
         22.637461992756275
       ],
       "air": 178.47,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 6763.2,
@@ -620,7 +643,9 @@
         22.646337090854555
       ],
       "air": 179.24,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 7546.1,
@@ -630,7 +655,9 @@
         22.65243671066181
       ],
       "air": 179.74,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 7382.7,
@@ -640,7 +667,9 @@
         22.653065021662506
       ],
       "air": 179.68,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 7255.5,
@@ -650,7 +679,9 @@
         22.653370603194315
       ],
       "air": 179.67,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 6544.2,
@@ -660,7 +691,9 @@
         22.647184964769327
       ],
       "air": 179.18,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 5703.5,
@@ -670,7 +703,9 @@
         22.63961207359817
       ],
       "air": 178.41,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 4870.5,
@@ -680,7 +715,9 @@
         22.63218816151566
       ],
       "air": 177.42,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 3889.3,
@@ -690,7 +727,9 @@
         22.62328646639516
       ],
       "air": 175.65,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 2903.9,
@@ -700,7 +739,9 @@
         22.614315449945597
       ],
       "air": 172.66,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 2096.7,
@@ -710,7 +751,9 @@
         22.60712325713816
       ],
       "air": 168.31,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 1326.8,
@@ -720,7 +763,9 @@
         22.600000112270028
       ],
       "air": 159.84,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 388.2,
@@ -730,7 +775,9 @@
         22.591694832927413
       ],
       "air": 129.96,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     },
     {
       "nearest_station_m": 10.0,
@@ -740,7 +787,9 @@
         22.588110138459268
       ],
       "air": 91.61,
-      "visibility_penalty": null
+      "aqi": null,
+      "aqi_subindex": null,
+      "aqi_penalty": null
     }
   ],
   "route": {

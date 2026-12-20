@@ -1,3 +1,4 @@
 id,kind,address,latitude,longitude,osm,place,demo
 C01,collection,14 Sudder Street,22.5584436,88.352665,n2934412980,Fairlawn Hotel,true
 C02,collection,26 Lee ROad (OC Ganguly Street),22.5380906,88.3492339,n4742888721,Ahuja Museum for Arts,true
+C03,collection,17 Park Street,22.553882,88.3518209,n1833272756,Oxford Bookstore,true
