@@ -1,0 +1,88 @@
+.home-main {
+  display: block;
+  background: linear-gradient(175deg, #fff 6%, #edf5ff 72%, #f6faff);
+  padding-block: clamp(2rem, 6vw, 5rem);
+}
+.kicker {
+  display: block;
+  color: #1852c2;
+  font-size: .75rem;
+  letter-spacing: .13em;
+  text-transform: uppercase;
+  font-weight: 750;
+}
+.hero { grid-template-columns: 1fr 1.08fr; gap: 4%; }
+.hero h1 {
+  color: var(--ink);
+  margin-top: 1rem;
+  white-space: normal;
+  font-size: min(12.65cqi, 4.4rem);
+  line-height: 1.04;
+  letter-spacing: -.062em;
+}
+.hero em { color: var(--blue); font-family: Georgia, serif; font-weight: 500; }
+.hero p { max-width: 44ch; font-size: clamp(1rem, 1.4vw, 1.16rem); margin: 1.3rem 0 1.65rem; }
+.hero .button { min-height: 3.2rem; padding-inline: 1.35rem; }
+.hero .secondary { color: var(--ink); }
+.hero .secondary span { color: var(--blue); font-size: 1.2rem; }
+.route-demo {
+  width: min(1152px, 100%);
+  margin: clamp(3rem, 6vw, 5rem) auto 0;
+  padding: clamp(1.35rem, 4vw, 3.4rem);
+  display: grid;
+  grid-template-columns: .95fr 1.05fr;
+  gap: 7%;
+  align-items: center;
+  background: #10285a;
+  border-radius: 1.7rem;
+  color: white;
+  scroll-margin-top: 1rem;
+}
+.route-demo .kicker { color: #98dff9; }
+.route-demo h2 { font-size: clamp(1.7rem, 3vw, 2.45rem); letter-spacing: -.04em; margin: .7rem 0; line-height: 1.12; }
+.route-demo p { color: #e0eaff; max-width: 43ch; }
+.route-demo label { font-size: .9rem; width: min(100%, 20rem); }
+.route-demo select { font-size: 1rem; width: 100%; cursor: pointer; }
+.trip-panel { background: white; color: var(--ink); border-radius: 1.1rem; padding: clamp(1rem, 2vw, 1.6rem); }
+.trip-head, .trip-ends { display: flex; justify-content: space-between; gap: .5rem; align-items: baseline; }
+.trip-head span, .trip-ends, .trip-panel small { font-size: .83rem; color: var(--muted); }
+.readings { display: flex; height: 8rem; background: repeating-linear-gradient(to top, #e6eefb 0 1px, transparent 1px 25%); }
+.readings button { display: flex; align-items: end; justify-content: center; flex: 1; border: 0; background: none; padding: 0; cursor: pointer; }
+.readings span { width: min(68%, 2.6rem); background: #a9c9ff; border-radius: 6px 6px 0 0; }
+.readings button:hover span { background: #578cec; }
+.readings button[aria-pressed=true] span { background: var(--blue); }
+.trip-ends { margin-top: .4rem; }
+.trip-panel output { display: block; font-weight: 750; margin: 1rem 0 .3rem; color: var(--blue); }
+.team { width: min(100%, 50rem); margin: auto; text-align: center; }
+.team h1 { color: var(--ink); margin-top: .7rem; }
+.team > p { max-width: 52ch; margin: 1rem auto 2rem; }
+.people { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 1.4rem; }
+.people article {
+  background: white;
+  padding: 2rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 1.3rem;
+  box-shadow: 0 12px 34px #1436850c;
+}
+.initials { display: grid; place-items: center; width: 4rem; height: 4rem; margin: auto; border-radius: 50%; font-weight: 750; font-size: 1.3rem; color: var(--blue); background: #e4eeff; }
+.people article + article .initials { color: #075962; background: #d7f5f6; }
+.people h2 { margin: 1rem 0 .3rem; letter-spacing: -.035em; }
+.address { display: block; color: var(--muted); margin-bottom: 1.65rem; overflow-wrap: anywhere; text-underline-offset: .22rem; }
+.process { padding-left: 1.35rem; color: var(--muted); line-height: 1.55; }
+.process li { padding-left: .25rem; margin-bottom: 1rem; }
+.process li::marker { font-weight: bold; color: var(--blue); }
+@media (max-width: 760px) {
+  .hero, .route-demo, .people { grid-template-columns: minmax(0, 1fr); gap: 1.65rem; }
+  .hero h1 { font-size: min(12.6cqi, 3.7rem); }
+  .hero .button { padding-inline: .9rem; }
+  .hero .delivery-scene { min-height: 0; }
+  .route-demo { margin-top: 2rem; }
+  .route-demo label { width: 100%; }
+  .people { gap: 1rem; }
+  .people article { padding-block: 1.35rem; }
+}
+@media (max-width: 380px) {
+  .hero .button { font-size: .9rem; padding-inline: .7rem; }
+  .route-demo { padding: 1rem; }
+  .trip-head { flex-wrap: wrap; }
+}

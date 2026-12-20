@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import toast from 'react-hot-toast'
 import CoordinatorDashboard from './CoordinatorDashboard'
 import DeliveryScene, { TruckIcon } from './DeliveryScene'
-import DetailList from './DetailList'
+import RouteDemo from './RouteDemo'
 import CollectionDashboard from './CollectionDashboard'
 import { ProfileForm } from './ProfileForm'
 import { accountSession, cacheVerifiedProfile, cacheVerifiedSession, clearAccountCache, requestAccountProfile, type AccountProfile } from './profileCache'
@@ -27,23 +27,27 @@ function Home({ role }: { role: ProfileType | null }) {
   }
 
   return (
+    <>
     <section className="hero">
       <div className="hero-copy">
-        <h1>HelpingWheel</h1>
-        <p>{role ? descriptions[role] : 'Get winter supplies from collection sites to the shelters that need them.'}</p>
+        <span className="kicker">Winter relief in Kolkata</span>
+        <h1>Bring <em>warmth</em><br />to every shelter.</h1>
+        <p>{role ? descriptions[role] : 'Shelters request supplies, collection centres match them with available stock, and volunteers deliver what’s needed.'}</p>
         <div className="actions">
           {role ? (
             <a className="button primary" href="/dashboard">Open dashboard</a>
           ) : (
             <>
-              <a className="button primary account-button" href="/signup">Sign up</a>
-              <a className="button primary account-button" href="/signin">Sign in</a>
+              <a className="button primary" href="/signup">Get started</a>
+              <a className="button secondary" href="#route-demo">Explore a route <span aria-hidden="true">↓</span></a>
             </>
           )}
         </div>
       </div>
       <DeliveryScene />
     </section>
+    <RouteDemo />
+    </>
   )
 }
 
@@ -148,17 +152,26 @@ function AccountPage({ signup, onSignIn }: { signup: boolean; onSignIn?: (sessio
 }
 
 function ContactPage() {
-  const email = 'anaysaha2005@gmail.com'
+  const team = [
+    { name: 'Anay Saha', email: 'anaysaha2005@gmail.com' },
+    { name: 'Sushar Hembram', email: 'hembramsushar@gmail.com' },
+  ]
   return (
-    <PageCard title="Contact" description="Questions about a delivery, a bug, or a mitten that lost its other half? Email me. I can help with the first two.">
-      <div className="contact-details">
-        <DetailList items={[
-          { label: 'Name', value: 'Anay Saha' },
-          { label: 'Email', value: <a href={'mailto:' + email}>{email}</a> },
-        ]} />
+    <section className="team">
+      <span className="kicker">HelpingWheel</span>
+      <h1>Contact the team</h1>
+      <p>Have a question about a delivery or spotted a problem with a route? Email either of us.</p>
+      <div className="people">
+        {team.map(({ name, email }) => (
+          <article key={email}>
+            <span className="initials" aria-hidden="true">{name.split(' ').map(part => part[0]).join('')}</span>
+            <h2>{name}</h2>
+            <a className="address" href={'mailto:' + email}>{email}</a>
+            <a className="button primary" href={`mailto:${email}?subject=HelpingWheel%20inquiry`}>Email {name.split(' ')[0]}</a>
+          </article>
+        ))}
       </div>
-      <a className="button primary" href={`mailto:${email}?subject=HelpingWheel%20inquiry`}>Email Anay</a>
-    </PageCard>
+    </section>
   )
 }
 
@@ -168,7 +181,13 @@ const pages: Record<string, { title: string; content: ReactNode }> = {
     title: 'About | HelpingWheel',
     content: (
       <PageCard title="About HelpingWheel" description="HelpingWheel connects shelters that need winter supplies with collection sites and volunteers who deliver them.">
-        <a className="button primary" href="/contact">Contact</a>
+        <h2>How a delivery works</h2>
+        <ol className="process">
+          <li>A shelter coordinator lists the supplies and quantities needed.</li>
+          <li>HelpingWheel checks which collection centres can fill the request and compares routes.</li>
+          <li>A volunteer picks up the supplies, follows the saved route and confirms delivery.</li>
+        </ol>
+        <a className="button primary" href="/#route-demo">Explore a sample route</a>
       </PageCard>
     ),
   },
@@ -284,6 +303,12 @@ export default function App() {
       setSigningOut(false)
     }
   }
+  useEffect(() => {
+    if (!checkingSession && path === '/' && window.location.hash === '#route-demo') {
+      document.getElementById('route-demo')?.scrollIntoView()
+    }
+  }, [checkingSession, path])
+
   const requestId = /^\/dashboard\/requests\/([\w-]+)$/.exec(path)?.[1]
   const accountPages = {
     '/': { title: 'HelpingWheel', content: <Home role={role} /> },
@@ -362,7 +387,7 @@ export default function App() {
           <nav id="main-navigation" className="main-navigation" aria-label="Main navigation" data-open={menuOpen}>
             <div className="site-links">
               {navigation.filter(({ primary, signedInOnly }) => signedIn ? !primary : !signedInOnly).map(({ href, label, primary }) => (
-                <a key={href} href={href} className={linkClass(primary)} aria-current={path === href ? 'page' : href === '/dashboard' && path.startsWith(requestPathPrefix) && role ? 'location' : undefined}>
+                <a key={href} href={href} className={href === '/signin' ? 'nav-link' : linkClass(primary)} aria-current={path === href ? 'page' : href === '/dashboard' && path.startsWith(requestPathPrefix) && role ? 'location' : undefined}>
                   {label}
                 </a>
               ))}
@@ -382,7 +407,7 @@ export default function App() {
       <main className={path === '/' ? 'site-main home-main' : 'site-main'}>
         {checkingSession ? <PageCard title="HelpingWheel" description="Checking your session…" /> : page.content}
       </main>
-      <footer className="site-footer"><p>Made with love <span aria-hidden="true">♥</span></p></footer>
+      <footer className="site-footer"><p>HelpingWheel &nbsp; · &nbsp; <a href="/contact">Contact the team</a></p></footer>
     </>
   )
 }
